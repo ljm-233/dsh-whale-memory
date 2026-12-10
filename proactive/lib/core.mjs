@@ -107,18 +107,19 @@ export function shouldSend(state, now, cfg = {}) {
  * @param {string} [dbPath] 事件库
  * @returns {boolean|null} 读不到就返回 null（不确定，不当作「没有」）
  */
-export function hasFreshEvents(lastSentAt, dbPath = MEMORY_DB) {
+export function hasFreshEvents(lastSentAt, dbPath, { sessionId } = {}) {
+  if (!dbPath || !existsSync(dbPath)) return null
+  let db
   try {
-    if (!existsSync(dbPath)) return null
-    const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 })
-    const row = db.prepare('SELECT MAX(at) AS m FROM events').get()
-    db.close()
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 })
+    const row = sessionId
+      ? db.prepare("SELECT MAX(at) AS m FROM events WHERE session = ? AND kind = 'user'").get(sessionId)
+      : db.prepare('SELECT MAX(at) AS m FROM events').get()
     const newest = Number(row?.m) || 0
-    if (newest === 0) return false
     return newest > (Number(lastSentAt) || 0)
   } catch {
     return null
-  }
+  } finally { try { db?.close() } catch { /* diagnostic only */ } }
 }
 
 /**

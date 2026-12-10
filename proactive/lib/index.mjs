@@ -8,7 +8,6 @@
  */
 
 
-import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, isAbsolute } from 'node:path'
@@ -17,7 +16,7 @@ import {
   DEFAULT_DIR, STATE_FILE, TASKS_FILE, TICK_MS, COOLDOWN_MS, SILENCE_MS,
   QUIET_START, QUIET_END, DAILY_CAP,
   INITIATIVE_CAP, INITIATIVE_GAP_MS, SELF_WAKE_CAP, NUDGE_QUIET_MS,
-  isQuietHours, shouldSend, hasFreshEvents, textOfMessage, clampText,
+  isQuietHours, shouldSend, hasFreshEvents, textOfMessage,
   allowsInitiative, shouldSelfWake, addTask, completeTask, pickOpenTask,
   dayKey, pickFollowUp, decide, composeMessage,
 } from './core.mjs'
@@ -83,7 +82,7 @@ export function apply(ctx, config = {}) {
   loadTasks()
 
   /** @type {{lastSentAt:number, lastUserMessageAt:number, dailyCount:Record<string,number>, sentLog:Array, awakeCount:Record<string,number>}} */
-  let state = { lastSentAt: 0, lastUserMessageAt: 0, dailyCount: {}, sentLog: [], awakeCount: {}, initiativeCount: {}, lastInitiativeAt: 0 }
+  let state = { lastSentAt: 0, lastAttemptAt: 0, lastUserMessageAt: 0, dailyCount: {}, sentLog: [], awakeCount: {}, initiativeCount: {}, lastInitiativeAt: 0 }
 
   const load = () => {
     try {
@@ -91,6 +90,7 @@ export function apply(ctx, config = {}) {
         const raw = JSON.parse(readFileSync(statePath, 'utf8'))
         state = {
           lastSentAt: raw.lastSentAt ?? 0,
+          lastAttemptAt: raw.lastAttemptAt ?? 0,
           lastUserMessageAt: raw.lastUserMessageAt ?? 0,
           dailyCount: raw.dailyCount ?? {},
           awakeCount: raw.awakeCount ?? {},
@@ -107,7 +107,8 @@ export function apply(ctx, config = {}) {
       const tmp = `${statePath}.tmp`
       writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8')
       renameSync(tmp, statePath)
-    } catch { /* 写失败不阻塞 */ }
+      return true
+    } catch { return false }
   }
 
   load()
@@ -119,10 +120,10 @@ export function apply(ctx, config = {}) {
   let dshIm = null
   ctx.inject(['dshIm'], (c) => { dshIm = c.dshIm })
 
-  /** 自己唤醒的那一轮，说完要把话转投到目标——它没有入站消息可回。 */
-  let relay = null
-  /** 转投的有效期：过了就别再等，免得深夜把陈年消息补发出去。 */
-  const RELAY_TTL_MS = 10 * 60 * 1000
+  const targetSessionId = String(config.targetSessionId ?? '').trim()
+  const deliveryEnabled = () => cfgVal(config.deliveryEnabled, false) === true
+  const lastDelivery = () => Math.max(Number(state.lastSentAt) || 0, Number(state.lastAttemptAt) || 0)
+  const freshForTarget = () => targetSessionId !== '' && hasFreshEvents(lastDelivery(), memoryDb, { sessionId: targetSessionId }) === true
 
   /** 能自主醒来干活的前提：拿得到 agents，并且主人明确开了这个开关。 */
   let agentsRef = null
@@ -153,7 +154,9 @@ export function apply(ctx, config = {}) {
     if (!verdict.wake) return verdict
 
     const agents = agentsRef && typeof agentsRef.list === 'function' ? agentsRef.list() : []
-    const agent = (agents ?? [])[0]
+    const wakeSession = String(selfWakeCfg().sessionId ?? '').trim()
+    if (!wakeSession) return { wake: false, reason: 'no-wake-session' }
+    const agent = (agents ?? []).find((candidate) => String(candidate.session?.id ?? '') === wakeSession)
     if (!agent || typeof agent.followup !== 'function') return { wake: false, reason: 'no-agent' }
 
     try {
@@ -172,108 +175,56 @@ export function apply(ctx, config = {}) {
 
     state.awakeCount[today] = (state.awakeCount[today] ?? 0) + 1
     save()
-    // 自己排的那一轮没有入站消息可回，正常投递链路不会把它发出去，
-    // 所以这里记下会话，等它说完再手动转投一次。
-    relay = { sessionId: String(agent.session?.id ?? ''), at: Date.now() }
+    // Work can remain in the explicitly chosen local session. Never relay
+    // arbitrary assistant output to another conversation.
     return { wake: true, reason: 'pending-work', task: verdict.task }
   }
 
-  // 自己唤醒那一轮说完的话，转投到目标会话。
-  ctx.on('session/event', (session, event) => {
-    if (relay === null) return
-    if (Date.now() - relay.at > RELAY_TTL_MS) { relay = null; return }
-    if (String(session?.id ?? '') !== relay.sessionId) return
-    if (event?.type !== 'assistant/message') return
-
-    const text = textOfMessage(event.data?.message ?? event.data)
-    if (text === '') return
-
-    const pending = relay
-    relay = null
-    if (!dshIm || typeof dshIm.send !== 'function' || botId === '' || targetId === '') return
-    dshIm.send(botId, targetId, text, { format: 'plain' }).then((result) => {
-      if (result?.sent !== true) return
-      // 转投成功也算说过话，记进日志（不占主动消息的配额）。
-      state.sentLog.push({ at: Date.now(), kind: 'self-wake', text, forced: true })
-      if (state.sentLog.length > 50) state.sentLog = state.sentLog.slice(-50)
-      state.lastSelfWakeRelayAt = Date.now()
-      save()
-    }).catch(() => undefined)
-  })
-
   // 记录主人的最后发言时间
   ctx.on('session/event', (session, event) => {
-    if (!event || event.type !== 'user/message') return
+    if (!event || event.type !== 'user/message' || !targetSessionId || String(session?.id ?? '') !== targetSessionId) return
     const msg = event.data ?? {}
     if (msg.source?.kind !== 'user') return
     state.lastUserMessageAt = Date.now()
     save()
   })
 
-  const trySend = async (opts = {}) => {
-    if (!dshIm || typeof dshIm.send !== 'function') {
-      return { sent: false, reason: 'dshIm-unavailable' }
-    }
-    if (botId === '' || targetId === '') {
-      return { sent: false, reason: 'no-target' }
-    }
+  let sending = false
+  const preview = () => {
+    if (!deliveryEnabled()) return { send: false, reason: 'preview-only' }
+    if (!targetSessionId || !botId || !targetId) return { send: false, reason: 'unbound-target' }
+    if (!freshForTarget()) return { send: false, reason: 'no-target-user-event' }
+    return decide({}, { ...state, lastSentAt: lastDelivery() }, new Date(), { ...limits(), initiative: initiativeCfg() }, { hasNewEvents: true })
+  }
 
-    const now = new Date()
-    const openTask = pickOpenTask(tasks, now.getTime())
-    const decision = decide(opts, state, now, { ...limits(), initiative: initiativeCfg() }, {
-      task: openTask,
-      hasNewEvents: hasFreshEvents(state.lastSentAt),
-    })
+  const trySend = async () => {
+    if (sending || !dshIm || typeof dshIm.send !== 'function') return { sent: false, reason: 'not-ready' }
+    const decision = preview()
     if (!decision.send) return { sent: false, reason: decision.reason }
-
-    // 找素材
-    let kind = decision.kind ?? 'silence'
-    let memo = null
-    let text = typeof opts.text === 'string' ? opts.text.trim() : ''
-
-    // 显式给了文字就直接发，不再从记忆里找素材。
-    if (text === '' && memoryDb !== '' && existsSync(memoryDb)) {
-      try {
-        const db = new DatabaseSync(memoryDb, { readOnly: true, timeout: 5000 })
-        memo = pickFollowUp(db)
-        db.close()
-        if (memo) {
-          kind = 'followUp'
-          text = composeMessage('followUp', memo)
-        }
-      } catch { /* 记忆库读不了就跳过 */ }
-    }
-
-    if (text === '' && openTask) {
-      kind = 'followUp'
-      text = `还有件事没做完：${clampText(openTask.text, 60)}`
-    }
-    if (text === '') text = composeMessage(kind)
-
-    const result = await dshIm.send(botId, targetId, text, { format: 'plain' })
-    if (result?.sent === true) {
-      const forced = opts.force === true
-      // 手动触发是人在测通道，不该吃掉当天的配额和冷却——
-      // 否则测两次，它就一整天不吭声了。只记一笔日志方便回溯。
-      if (!forced) {
-        const today = dayKey(now)
-        state.lastSentAt = now.getTime()
-        state.dailyCount[today] = (state.dailyCount[today] ?? 0) + 1
-        if (decision.reason === 'initiative') {
-          state.initiativeCount[today] = (state.initiativeCount[today] ?? 0) + 1
-          state.lastInitiativeAt = now.getTime()
-        }
+    const now = new Date()
+    const kind = decision.kind === 'greeting' ? 'greeting' : 'silence'
+    // Until memory has an explicit destination binding, only use neutral templates.
+    const text = composeMessage(kind)
+    sending = true
+    try {
+      // Keep a conservative local reservation before calling the adapter. A timeout
+      // does not prove no message went out; do not repeat the same trigger after restart.
+      state.lastAttemptAt = now.getTime()
+      if (!save()) return { sent: false, reason: 'cannot-save-attempt' }
+      const result = await dshIm.send(botId, targetId, text, { format: 'plain' })
+      if (result?.sent !== true) return { sent: false, reason: 'send-failed' }
+      const today = dayKey(now)
+      state.lastSentAt = now.getTime()
+      state.dailyCount[today] = (state.dailyCount[today] ?? 0) + 1
+      if (decision.reason === 'initiative') {
+        state.initiativeCount[today] = (state.initiativeCount[today] ?? 0) + 1
+        state.lastInitiativeAt = now.getTime()
       }
-      if (!forced && openTask) {
-        tasks = tasks.map((t) => (t.id === openTask.id ? { ...t, nudgedAt: now.getTime(), updatedAt: now.getTime() } : t))
-        saveTasks()
-      }
-      state.sentLog.push({ at: now.getTime(), kind, text, forced })
+      state.sentLog.push({ at: now.getTime(), kind })
       if (state.sentLog.length > 50) state.sentLog = state.sentLog.slice(-50)
       save()
-      return { sent: true, kind, text, forced }
-    }
-    return { sent: false, reason: 'send-failed', detail: result }
+      return { sent: true, kind }
+    } finally { sending = false }
   }
 
   // 定时检查。
@@ -401,12 +352,13 @@ export function apply(ctx, config = {}) {
         path: '/dsh-proactive-message/status',
         handler: (req, res) => {
           const now = new Date()
-          const decision = shouldSend(state, now, limits())
+          const decision = preview()
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
           res.end(JSON.stringify({
             botId: botId || null,
             targetId: targetId || null,
-            ready: dshIm !== null && botId !== '' && targetId !== '',
+            ready: deliveryEnabled() && Boolean(dshIm && botId && targetId && targetSessionId),
+            deliveryEnabled: deliveryEnabled(),
             now: now.toISOString(),
             limits: limits(),
             tickMinutes: tickMs() / 60_000,
@@ -415,7 +367,7 @@ export function apply(ctx, config = {}) {
               open: tasks.filter((t) => t.status === 'open').length,
               next: pickOpenTask(tasks, now.getTime()),
             },
-            hasNewEvents: hasFreshEvents(state.lastSentAt),
+            hasNewEvents: freshForTarget(),
             selfWake: {
               enabled: selfWakeEnabled(),
               today: state.awakeCount[dayKey(now)] ?? 0,
@@ -430,7 +382,7 @@ export function apply(ctx, config = {}) {
               lastSentAt: state.lastSentAt || null,
               lastUserMessageAt: state.lastUserMessageAt || null,
               dailyCount: state.dailyCount,
-              sentLog: state.sentLog.slice(-5),
+              sentLog: state.sentLog.slice(-5).map(({ at, kind }) => ({ at, kind })),
             },
           }))
         },
@@ -440,16 +392,10 @@ export function apply(ctx, config = {}) {
         path: '/dsh-proactive-message/send',
         handler: async (req, res) => {
           if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return }
-          // 可选 body：{ text, kind }。给了 text 就原样发，方便手动测通道。
-          let body = {}
-          try {
-            body = JSON.parse(String(await new Promise((ok) => {
-              let d = ''
-              req.on('data', (c) => { d += c })
-              req.on('end', () => ok(d))
-            })) || '{}')
-          } catch { body = {} }
-          const result = await trySend({ force: true, text: body.text, kind: body.kind })
+          // The settings endpoint is a dry run, not a bypass for quiet hours,
+          // quotas or destination binding.
+          const { send: eligible, reason } = preview()
+          const result = { sent: false, preview: true, eligible, reason }
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
           res.end(JSON.stringify(result))
         },
@@ -480,6 +426,8 @@ try {
 
 export const Config = z === null ? undefined : z.object({
   memoryDb: z.string().default(''),
+  deliveryEnabled: z.boolean().default(false).volatile(),
+  targetSessionId: z.string().default(''),
   /** 用哪个机器人发。 */
   botId: z.string().default(''),
   /** 发到哪（群或单聊的目标 id）。 */
@@ -511,6 +459,7 @@ export const Config = z === null ? undefined : z.object({
 
   /** 自己醒来干活：会真的消耗模型调用，默认关。 */
   selfWake: z.object({
+    sessionId: z.string().default(''),
     enabled: z.boolean().default(false).volatile(),
     /** 一天最多自己醒几次。 */
     dailyCap: z.natural().min(1).max(24).default(3).volatile(),

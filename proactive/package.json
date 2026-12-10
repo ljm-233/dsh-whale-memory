@@ -15,8 +15,8 @@
     "cordis.patch.yml"
   ],
   "scripts": {
-    "check": "node --check lib/index.mjs && node test-selfcheck.mjs",
-    "test": "node test-selfcheck.mjs"
+    "check": "node --check lib/index.mjs && node test-selfcheck.mjs && node test-delivery-boundary.mjs",
+    "test": "node test-selfcheck.mjs && node test-delivery-boundary.mjs"
   },
   "keywords": [
     "dsh-plugin",
