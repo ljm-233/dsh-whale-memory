@@ -2538,6 +2538,12 @@ window.__ModuleLoader__.load({
         }, ...settingsStatus.map((c) => Stat(c.label, c.value, c.hint)))
 
         // ───────────── 危险与诊断：诊断统计（折叠里） ─────────────
+        const previewLine = (label, text) => h('div', {
+          key: label,
+          style: { display: 'flex', gap: '8px', alignItems: 'baseline', minWidth: 0 },
+        },
+        h('span', { style: { fontSize: '11px', opacity: 0.65, minWidth: '72px', flexShrink: 0 } }, label),
+        h('span', { style: { fontSize: '12px', lineHeight: 1.5, minWidth: 0, overflowWrap: 'anywhere' } }, text))
         const diagStats = (() => {
           if (memoryStatus === null) return null
           const sp = memoryStatus.speaker ?? {}
