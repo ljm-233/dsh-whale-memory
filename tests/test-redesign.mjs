@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { openMemory } from '../lib/core/schema.mjs'
 import { createWriter } from '../lib/writer.mjs'
 import { createConfigView } from '../lib/config-view.mjs'
@@ -109,7 +110,7 @@ test('nested Git checkout, untracked file, and a link outside the workspace', as
   writeFileSync(join(nested, 'scratch.cpp'), '// fixture')
   execFileSync('git', ['-C', nested, 'add', '--', 'tracked.cpp'])
   assert.deepEqual(await inspectGitWorkspace(root, 'body/native3/tracked.cpp'),
-    { status: 'repository', root: nested, tracked: 'yes' })
+    { status: 'repository', root: realpathSync.native(nested), tracked: 'yes' })
   assert.equal((await inspectGitWorkspace(root, 'body/native3/scratch.cpp')).tracked, 'no')
   writeFileSync(join(base, 'outside.txt'), 'fixture')
   try {
@@ -135,7 +136,7 @@ test('installer leaves invalid profiles intact and stages all three packages in 
       if (src.includes('.whale-stage-') && /package\\.json$/.test(src)) throw new Error('injected manifest swap failure');
       return real(src, dst);
     }; syncBuiltinESMExports();`)
-  const interrupted = install('--import', injector)
+  const interrupted = install('--import', pathToFileURL(injector).href)
   assert.notEqual(interrupted.status, 0)
   assert.match(interrupted.stderr, /injected manifest swap failure/)
   assert.equal(readFileSync(join(installed, 'marker'), 'utf8'), 'old package fixture')
