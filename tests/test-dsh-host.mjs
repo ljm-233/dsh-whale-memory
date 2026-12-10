@@ -115,6 +115,7 @@ try {
     const memoryDir=join(profile,'whale-memory'), dbPath=join(memoryDir,'memory.db')
     if (project) {
       const db=openMemory({memoryDir,dbPath,config:{},space:()=> 'default'})
+      writeFileSync(join(memoryDir,'PREFERENCE.md'), 'PRIVATE_PROFILE_FIXTURE_NEVER_INJECT')
       try {
         db.prepare('INSERT INTO diary(day,text,created_at) VALUES(?,?,?)').run('2026-01-01','SYNTHETIC_CARD_ONLY_'+name,1)
       } finally { db.close() }
@@ -135,7 +136,7 @@ try {
     for (const payload of requests) {
       const wire=JSON.stringify(payload)
       assert.match(wire,/工作文件导航/,name)
-      assert.doesNotMatch(wire,/LEGACY_PROFILE_MUST_NOT_APPEAR|米鱼|Miyu/,name)
+      assert.doesNotMatch(wire,/LEGACY_PROFILE_MUST_NOT_APPEAR|PRIVATE_PROFILE_FIXTURE_NEVER_INJECT|米鱼|Miyu/,name)
       assert.equal(wire.includes('SYNTHETIC_CARD_ONLY_'),card && project,name+' dynamic card visibility')
       if (!project) assert.match(wire,/未配置工作区资料/,name)
     }

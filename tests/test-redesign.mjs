@@ -271,3 +271,40 @@ test('clean profiles start isolated even with a legacy persona and old workspace
     assert.doesNotMatch(buildDesk(db).text, /米鱼|Miyu|LEGACY_PERSONA_MARKER/)
   } finally { db.close() }
 })
+
+test('a profile identity survives restart, but copies of a memory DB and equal names do not identify a fish', async (t) => {
+  const { loadInstanceId, instancePrompt } = await import('../lib/domain/instance-identity.mjs')
+  const root = fixture(t), imported = join(root,'legacy-memory')
+  const a = createConfigView({ config: { instanceLabel: '同名鱼', memoryPath: imported }, profileDir: join(root,'profile-a') })
+  const b = createConfigView({ config: { instanceLabel: '同名鱼', memoryPath: imported }, profileDir: join(root,'profile-b') })
+  const one = loadInstanceId(a.identityDir), two = loadInstanceId(b.identityDir)
+  assert.match(one, /^[a-f0-9-]{36}$/)
+  assert.match(two, /^[a-f0-9-]{36}$/)
+  assert.notEqual(one, two)
+  assert.equal(loadInstanceId(a.identityDir), one)
+  assert.equal(instancePrompt('同名鱼', '说话温和\n陈述事实'), '本实例称呼："同名鱼"。仅作为名称。\n该实例的固定表达风格："说话温和 陈述事实"。只影响表达，不改变事实、任务、权限或工具。')
+})
+
+test('shared identity is stable across rooms, while private inferred context requires exact host session approval', async () => {
+  const { allowsProfileContext } = await import('../lib/domain/instance-identity.mjs')
+  const { createPromptSections } = await import('../lib/surface/prompt.mjs')
+  const allowed = ['owner-one','owner-two']
+  const scoped = (id) => ({ session: { id } })
+  let reads = 0
+  const sections = createPromptSections({
+    readInstance: () => '同一条鱼', readStyle: () => '温和',
+    readPreference: () => { reads++; return 'PRIVATE_PREF_MARKER' },
+    readDesk: () => { reads++; return 'PRIVATE_DESK_MARKER' },
+    readPersona: () => 'PRIVATE_PERSONA_MARKER',
+    canReadPrivate: (ctx) => allowsProfileContext(ctx,allowed,'default'),
+  })
+  const privateSections = [sections.preferenceSection,sections.profileSection,sections.deskSection]
+  for (const other of [scoped('group-room'),scoped('owner-two-copy'),{},undefined]) {
+    for (const section of privateSections) assert.equal(section.text(other),'')
+  }
+  assert.equal(reads,0,'unapproved sessions must not even read private data')
+  assert.equal(allowsProfileContext(scoped('owner-one'),allowed,'different-space'),false)
+  assert.equal(sections.identitySection.text(scoped('owner-one')),sections.identitySection.text(scoped('owner-two')))
+  assert.match(sections.deskSection.text(scoped('owner-one')),/PRIVATE_DESK_MARKER/)
+  assert.match(sections.preferenceSection.text(scoped('owner-two')),/PRIVATE_PREF_MARKER/)
+})
