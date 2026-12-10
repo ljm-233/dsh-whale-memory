@@ -37,9 +37,11 @@ const server = createServer(async (req, res) => {
     const body = JSON.parse(raw)
     requestLog.push(body)
     const last = body.messages?.at(-1)?.content ?? []
-    const project = hasBash(body) && JSON.stringify(body.messages ?? []).includes('PROJECT_CHECK_CI')
+    const messages = JSON.stringify(body.messages ?? [])
+    const project = hasBash(body) && messages.includes('PROJECT_CHECK_CI')
+    const recall = body.tools?.some((t) => t.name === 'memory_recall') && messages.includes('RECALL_CHECK_CI')
     const toolDone = Array.isArray(last) && last.some((x) => x.type === 'tool_result')
-    const tool = project && !toolDone
+    const tool = (project || recall) && !toolDone
     const done = toolDone && required.every((x) => JSON.stringify(last).includes(x))
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const emit = (type, fields = {}) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
@@ -48,10 +50,10 @@ const server = createServer(async (req, res) => {
       stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 },
     } })
     emit('content_block_start', { index: 0, content_block: tool
-      ? { type: 'tool_use', id: 'toolu_ci', name: 'bash', input: {} } : { type: 'text', text: '' } })
+      ? { type: 'tool_use', id: 'toolu_ci', name: recall ? 'memory_recall' : 'bash', input: {} } : { type: 'text', text: '' } })
     emit('content_block_delta', { index: 0, delta: tool
-      ? { type: 'input_json_delta', partial_json: JSON.stringify(toolInput) }
-      : { type: 'text_delta', text: project ? (done ? 'PROJECT_OK' : 'PROJECT_MISSING') : 'FRESH_OK' } })
+      ? { type: 'input_json_delta', partial_json: JSON.stringify(recall ? { keyword: 'SCOPED_EVIDENCE' } : toolInput) }
+      : { type: 'text_delta', text: project ? (done ? 'PROJECT_OK' : 'PROJECT_MISSING') : recall ? 'RECALL_OK' : 'FRESH_OK' } })
     emit('content_block_stop', { index: 0 })
     emit('message_delta', { delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } })
     emit('message_stop')
@@ -146,6 +148,32 @@ try {
     finally { db.close() }
     console.log('OK '+name+': provider payload, tool results and per-profile storage')
   }
+  const memoryDir=join(dshHome,'profiles','test-friend','whale-memory')
+  const db=openMemory({memoryDir,dbPath:join(memoryDir,'memory.db'),config:{},space:()=> 'default'})
+  try {
+    const entry=db.prepare('INSERT INTO entries(u,a,t,w,space) VALUES (?,?,?,?,?)')
+    const fact=db.prepare('INSERT INTO facts(f,space,valid_from) VALUES (?,?,?)')
+    for (let i=0;i<20;i++) {
+      entry.run('SCOPED_EVIDENCE '+i+' 人工测试内容'.repeat(25),'测试回复'.repeat(38),Date.now()-i,3,'default')
+      fact.run('DO_NOT_ATTACH_UNREQUESTED_FACT '+i+' 人工测试'.repeat(25),'default',1)
+    }
+  } finally { db.close() }
+  const start=requestLog.length
+  const recallOutput=await invoke(['--profile','test-friend','--json','--permission-mode','read-only','--approval-policy','never','RECALL_CHECK_CI'])
+  const rec=recallOutput.split('\n').filter((row)=>row.startsWith('{')).map((row)=>JSON.parse(row))
+  assert.equal(rec.findLast((e)=>e.type==='final')?.text,'RECALL_OK')
+  const call=rec.find((e)=>e.type==='tool_call' && e.tool==='memory_recall')
+  assert.ok(call,'real host made the recall call')
+  const response=rec.find((e)=>e.type==='tool_result' && e.callId===call.callId)
+  assert.equal(response?.status,'completed')
+  assert.match(response.result,/找到 3 条/)
+  assert.doesNotMatch(response.result,/DO_NOT_ATTACH_UNREQUESTED_FACT/)
+  assert.ok(response.result.length<500)
+  const returned=requestLog.slice(start).filter(hasBash).at(-1)
+  assert.match(JSON.stringify(returned),/找到 3 条/, 'compact evidence reaches provider')
+  assert.doesNotMatch(JSON.stringify(returned),/DO_NOT_ATTACH_UNREQUESTED_FACT/)
+  console.log('OK recall: 3 matching cards at the provider boundary; tool result '+response.result.length+' UTF-16 code units')
+
 } finally {
   server.closeAllConnections()
   await new Promise((done)=>server.close(done))

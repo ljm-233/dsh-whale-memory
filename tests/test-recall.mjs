@@ -143,7 +143,7 @@ check('没有 agent 也能出卡', typeof noAgent === 'string' && noAgent.includ
 
   const first = recall.execute({ keyword: '冷区' }, exec('s-main'))
   check('第 1 次照常查', first.count >= 1 && first.reason !== 'rate-limited')
-  check('查得准就给一句「还能再查」', first.hint.includes('还剩 2 次'), first.hint)
+  check('已有命中不催促重复查询', !first.hint.includes('还剩'), first.hint)
   const loose = recall.execute({ keyword: '冷' }, exec('s-main'))
   check('重合度低就不诱导再查', loose.hint === '', loose.hint)
   recall.execute({ keyword: '冷区' }, exec('s-main'))
@@ -348,7 +348,7 @@ check('没有 agent 也能出卡', typeof noAgent === 'string' && noAgent.includ
   check('card 不带原文', cards.items.every((it) => it.user === undefined && it.assistant === undefined), JSON.stringify(cards.items[0]))
   const cardText = recall.output.render({}, cards)[0].text
   check('card 渲染里只有卡', cardText.includes('排序分，不是概率') && !cardText.includes('片尾'), cardText)
-  check('card 渲染提示去看全文', cardText.includes("detail:'full'"), cardText)
+  check('card 渲染提示去看全文', cardText.includes('memory_read'), cardText)
 
   // full：按字符分页（限流每会话 3 次，所以每次换个会话）
   const full = recall.execute({ keyword: '冷区那条记忆', detail: 'full', limit: 200 }, exec('s-full-a'))
@@ -361,7 +361,7 @@ check('没有 agent 也能出卡', typeof noAgent === 'string' && noAgent.includ
   const whole = recall.execute({ keyword: '冷区那条记忆', detail: 'full', limit: 8000 }, exec('s-full-c'))
   check('offset 生效', mid.offset === 200 && mid.text === whole.text.slice(200, 400), JSON.stringify([mid.offset, mid.text.length]))
   check('两页接得上', full.text + mid.text === whole.text.slice(0, full.nextOffset + (whole.total - 200)), '拼接对不上')
-  check('limit 超过硬上限就按上限给', whole.text.length === whole.total && whole.total <= 8000, String(whole.total))
+  check('limit 超过硬上限就按上限给', whole.text.length === whole.total && whole.total <= 4000, String(whole.total))
 
   // 末尾：nextOffset 是 null，越界就是空页
   const tail = recall.execute({ keyword: '冷区那条记忆', detail: 'full', limit: 8000, offset: whole.total }, exec('s-tail'))

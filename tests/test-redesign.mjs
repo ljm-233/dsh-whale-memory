@@ -311,3 +311,39 @@ test('shared identity is stable across rooms, while private inferred context req
   assert.equal(sections.handoverSection.text(scoped('owner-one')),sections.handoverSection.text(scoped('owner-two')))
   assert.match(sections.handoverSection.text(scoped('owner-two')),/SHARED_ONLY_WITH_APPROVED/)
 })
+
+test('ordinary recall stays within a compact evidence budget even with many stored facts', async (t) => {
+  const { registerTools } = await import('../lib/surface/tools.mjs')
+  const db = dbAt(fixture(t)), reg = new Map()
+  try {
+    const add = db.prepare('INSERT INTO entries(u,a,t,w,space) VALUES (?,?,?,?,?)')
+    const f = db.prepare('INSERT INTO facts(f,space,valid_from) VALUES(?,?,?)')
+    for (let i=0;i<20;i++) {
+      add.run('查询主题 '+i+' 原文'.repeat(45), '回复'.repeat(55), Date.now()-i, 3, 'default')
+      f.run('未请求的事实 '+i+' 私有细节'.repeat(40), 'default', 1)
+    }
+    registerTools({
+      on: () => {},
+      inject: (_,setup) => setup({ effect: (fn) => fn(), tools: { register: (spec) => reg.set(spec.name,spec) } }),
+    }, { defineTool: (spec) => spec, db, space: ()=>'default' })
+    const tool=reg.get('memory_recall')
+    const exec = (id) => ({ agent: { session: { id } } })
+    const usual=tool.execute({ keyword: '查询主题' },exec('synthetic-default'))
+    assert.equal(usual.count,3)
+    assert.equal(usual.facts.length,0)
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries WHERE hits>0').get().n,3)
+    const rendered=tool.output.render({},usual)[0].text
+    assert.ok(rendered.length<500)
+    assert.doesNotMatch(rendered,/未请求的事实/)
+    const expanded=tool.execute({ keyword: '查询主题', limit: 100, includeFacts: true },exec('synthetic-explicit'))
+    assert.equal(expanded.count,8)
+    assert.equal(expanded.facts.length,3)
+    assert.ok(expanded.facts.every((x)=>x.text.length<=100))
+    const page=tool.execute({ keyword: '查询主题', detail: 'full' },exec('synthetic-full'))
+    assert.ok(page.total>800)
+    assert.equal(page.text.length,800)
+    assert.equal(page.nextOffset,800)
+    assert.equal(page.facts.length,0)
+    console.log('recall budget fixture: '+rendered.length+' UTF-16 code units, 3 / 20 matching cards, 0 / 20 unrequested facts')
+  } finally { db.close() }
+})
