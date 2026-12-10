@@ -1,7 +1,7 @@
 /** Real DSH headless process, loopback-only mock, disposable profiles and SQLite. */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -103,6 +103,7 @@ try {
   await run('git',['init','-q',join(cwd,'body','native3')],env)
   await run('git',['-C',join(cwd,'body','native3'),'add','--','example.cpp'],env)
   const invoke = (args) => run(node,[resolve(dsh),...args],env)
+  let ownerSession
   for (const [name,card,project] of [['test-off',false,true],['test-on',true,true],['test-friend',true,false]]) {
     await invoke(['--profile',name,'--from-default-profile','headless','--dump-config'])
     const profile=join(dshHome,'profiles',name)
@@ -128,6 +129,7 @@ try {
     const output=await invoke(['--profile',name,'--json','--permission-mode','read-only','--approval-policy','never',prompt])
     const events=output.split('\n').filter((s)=>s.startsWith('{')).map((s)=>JSON.parse(s))
     assert.equal(events.findLast((e)=>e.type==='final')?.text,project ? 'PROJECT_OK' : 'FRESH_OK',name)
+    if (name === 'test-friend') ownerSession=events.find((e)=>e.type==='session')?.sessionId
     if (project) {
       const event=events.find((e)=>e.type==='tool_result')
       assert.equal(event?.status,'completed',name)
@@ -158,8 +160,17 @@ try {
       fact.run('DO_NOT_ATTACH_UNREQUESTED_FACT '+i+' 人工测试'.repeat(25),'default',1)
     }
   } finally { db.close() }
+  const startDenied=requestLog.length
+  const deniedOutput=await invoke(['--profile','test-friend','--json','--permission-mode','read-only','--approval-policy','never','RECALL_CHECK_CI unapproved'])
+  assert.match(deniedOutput,/Private memory is not enabled for this DSH session/)
+  assert.doesNotMatch(deniedOutput,/找到 3 条|DO_NOT_ATTACH_UNREQUESTED_FACT/)
+  const deniedWire=requestLog.slice(startDenied).filter(hasBash).at(-1)
+  assert.doesNotMatch(JSON.stringify(deniedWire),/人工测试内容|DO_NOT_ATTACH_UNREQUESTED_FACT/,'private entries never reach the unapproved session')
+  assert.ok(ownerSession,'host gave the first session an ID')
+  const patch=join(dshHome,'profiles','test-friend','cordis.patch.yml')
+  writeFileSync(patch,readFileSync(patch,'utf8')+'    privateContextSessionIds: ['+JSON.stringify(ownerSession)+']\n')
   const start=requestLog.length
-  const recallOutput=await invoke(['--profile','test-friend','--json','--permission-mode','read-only','--approval-policy','never','RECALL_CHECK_CI'])
+  const recallOutput=await invoke(['--profile','test-friend','--session-id',ownerSession,'--json','--permission-mode','read-only','--approval-policy','never','RECALL_CHECK_CI'])
   const rec=recallOutput.split('\n').filter((row)=>row.startsWith('{')).map((row)=>JSON.parse(row))
   assert.equal(rec.findLast((e)=>e.type==='final')?.text,'RECALL_OK')
   const call=rec.find((e)=>e.type==='tool_call' && e.tool==='memory_recall')

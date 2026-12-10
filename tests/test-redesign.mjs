@@ -347,3 +347,39 @@ test('ordinary recall stays within a compact evidence budget even with many stor
     console.log('recall budget fixture: '+rendered.length+' UTF-16 code units, 3 / 20 matching cards, 0 / 20 unrequested facts')
   } finally { db.close() }
 })
+
+test('executor guard blocks private reads and writes before access, but leaves web fetch alone', async () => {
+  const { protectProfileTools, PRIVATE_TOOL_DENIED } = await import('../lib/surface/tools-private.mjs')
+  let allow = ['owner-a'], space = 'default', invoked = 0
+  const guard = protectProfileTools((spec)=>spec,{ approvedIds: ()=>allow, space: ()=>space })
+  const run = (name) => guard({ name, execute: () => ++invoked })
+  const ctx = (id) => ({ agent: { session: { id } } })
+  for (const name of ['memory_recall','memory_find','memory_read','memory_correct','preference','memory_backup','memory_policy','timeline_recent']) {
+    assert.throws(()=>run(name).execute({session:'owner-a'},ctx('shared-room')), { message: PRIVATE_TOOL_DENIED })
+    assert.throws(()=>run(name).execute({session:'owner-a'},{}), { message: PRIVATE_TOOL_DENIED })
+  }
+  assert.equal(invoked,0)
+  assert.equal(run('memory_recall').execute({},ctx('owner-a')),1)
+  space='another-space'
+  assert.throws(()=>run('memory_recall').execute({},ctx('owner-a')), { message: PRIVATE_TOOL_DENIED })
+  space='default'; allow=[]
+  assert.throws(()=>run('memory_recall').execute({},ctx('owner-a')), { message: PRIVATE_TOOL_DENIED })
+  assert.equal(run('web_read').execute({},ctx('shared-room')),2)
+})
+
+test('timeline cannot use a caller-supplied session filter to reveal another room', async (t) => {
+  const { registerTools } = await import('../lib/surface/tools.mjs')
+  const db=dbAt(fixture(t)), reg=new Map()
+  try {
+    const add=db.prepare('INSERT INTO events(at,session,window,kind,text) VALUES (?,?,?,?,?)')
+    add.run(Date.now(),'owner-a','room','user','owner timeline fixture')
+    add.run(Date.now(),'other','room','user','unrelated room fixture')
+    registerTools({
+      on: ()=>{},
+      inject: (_,mount)=>mount({ effect: (run)=>run(), tools: { register: (s)=>reg.set(s.name,s) } }),
+    },{ defineTool:(spec)=>spec,db })
+    const tool=reg.get('timeline_recent')
+    assert.equal(tool.execute({session:'other'},{agent:{session:{id:'owner-a'}}}).items[0].text,'owner timeline fixture')
+    assert.deepEqual(tool.execute({session:'other'},{}).items,[])
+  } finally { db.close() }
+})
