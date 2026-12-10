@@ -36,11 +36,13 @@ const loadFrom = (spec) => {
 
 const React = loadFrom('react')
 if (React === null) {
+  if (process.env.WHALE_REQUIRE_UI_TEST === '1') throw new Error('Required settings test cannot load React')
   console.log('SKIP 客户端设置页（这台机器上找不到 react）')
   process.exit(0)
 }
 const renderToStaticMarkup = loadFrom('react-dom/server')?.renderToStaticMarkup
 if (typeof renderToStaticMarkup !== 'function') {
+  if (process.env.WHALE_REQUIRE_UI_TEST === '1') throw new Error('Required settings test cannot load react-dom/server')
   console.log('SKIP 客户端设置页（找不到 react-dom/server）')
   process.exit(0)
 }
