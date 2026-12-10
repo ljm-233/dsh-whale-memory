@@ -293,12 +293,13 @@ test('shared identity is stable across rooms, while private inferred context req
   let reads = 0
   const sections = createPromptSections({
     readInstance: () => '同一条鱼', readStyle: () => '温和',
+    readHandover: () => { reads++; return 'SHARED_ONLY_WITH_APPROVED' },
     readPreference: () => { reads++; return 'PRIVATE_PREF_MARKER' },
     readDesk: () => { reads++; return 'PRIVATE_DESK_MARKER' },
     readPersona: () => 'PRIVATE_PERSONA_MARKER',
     canReadPrivate: (ctx) => allowsProfileContext(ctx,allowed,'default'),
   })
-  const privateSections = [sections.preferenceSection,sections.profileSection,sections.deskSection]
+  const privateSections = [sections.preferenceSection,sections.profileSection,sections.deskSection,sections.handoverSection]
   for (const other of [scoped('group-room'),scoped('owner-two-copy'),{},undefined]) {
     for (const section of privateSections) assert.equal(section.text(other),'')
   }
@@ -307,4 +308,6 @@ test('shared identity is stable across rooms, while private inferred context req
   assert.equal(sections.identitySection.text(scoped('owner-one')),sections.identitySection.text(scoped('owner-two')))
   assert.match(sections.deskSection.text(scoped('owner-one')),/PRIVATE_DESK_MARKER/)
   assert.match(sections.preferenceSection.text(scoped('owner-two')),/PRIVATE_PREF_MARKER/)
+  assert.equal(sections.handoverSection.text(scoped('owner-one')),sections.handoverSection.text(scoped('owner-two')))
+  assert.match(sections.handoverSection.text(scoped('owner-two')),/SHARED_ONLY_WITH_APPROVED/)
 })
