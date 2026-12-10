@@ -89,15 +89,15 @@ window.__ModuleLoader__.load({
       {
         id: 'now',
         slug: 'mood',
-        title: '它现在怎么想我',
-        hint: '一眼看现状，下面几道闸管心情。',
-        long: '上面是只读预览（这一轮会带什么进上下文）；下面是它说自己心情的几道闸，改了下一轮就生效。库里的东西在「记忆内容」那一页。',
+        title: '控制台',
+        hint: '先看实际生效状态，再调整常用开关。',
+        long: '分别看动态卡、工作导航和情绪模式。状态读自宿主，不等于模型已查过文件。',
       },
       {
         id: 'intake',
         slug: 'memory',
-        title: '记忆怎么收',
-        hint: '收什么、留多少、落到哪。',
+        title: '记忆与空间',
+        hint: '调整卡片预算、召回和空间；查看切换注意事项。',
         long: '改完下一轮生效，不用重启；数字越小越省 token。',
       },
       {
@@ -117,14 +117,14 @@ window.__ModuleLoader__.load({
       {
         id: 'wake',
         slug: 'wake',
-        title: '怎么被叫醒',
+        title: '主动消息',
         hint: '什么时候自己开口、什么时候闭嘴。',
         long: '这几项管的是「它会不会主动出现」，不碰记忆本体的写入。',
       },
       {
         id: 'diag',
         slug: 'diag',
-        title: '危险与诊断',
+        title: '诊断与维护',
         hint: '平时不用动；按钮会动真数据。',
         long: '公式与调试开关在高级里（正常用不着）；按钮那一栏点之前会再问一次。',
       },
@@ -165,25 +165,50 @@ window.__ModuleLoader__.load({
     }
 
     const GROUPS = [
+      {
+        zone: 'now', form: 'memory', title: '上下文开关',
+        hint: '关闭动态卡，导航和按需召回仍保留。',
+        fields: [
+          { tier: 'core', path: ['memoryCardEnabled'], label: '动态记忆卡', kind: 'bool', desc: '只控制自动附带的历史记忆',
+            long: '开：自动附带记忆；关：不再生成新卡，文件导航、记忆写入和按需召回仍保留。旧会话的历史不会因此擦除。' },
+          { tier: 'core', path: ['instanceLabel'], label: '实例称呼', kind: 'string', desc: '留空就是通用实例',
+            long: '可以给自己的实例起名。不会读取或继承另一个实例的身份。' },
+          { tier: 'adv', path: ['memoryPath'], label: '记忆库目录（需重启）', kind: 'string', desc: '留空使用当前 profile 专属目录',
+            long: '只有想接回自己的旧库时才填。建议先使用备份副本验证，切换目录后重启。' },
+          { tier: 'adv', path: ['workspaceRoot'], label: '工作区根（需重启）', kind: 'string', desc: '核对三份必读文件的位置',
+            long: '留空不会扫描其他目录。保存后重启 DSH，状态卡会显示实际找到的文件。' },
+        ],
+      },
       // ───────────── 它现在怎么想我（唯一可写的一组：情绪记账） ─────────────
       {
         zone: 'now',
         form: 'memory',
         title: '情绪记账',
-        hint: '每轮结一次心情账。',
-        long: '判的是「我这一轮说了什么」——词、句长、有没有说「不想/算了/没事」。攒够了才在上下文里说一句（一行、不带数值），说不说由下面几项管：一天几次、比上次动几格、隔多久。',
+        hint: '只调整回复风格，不影响任务和权限。',
+        long: '默认仅面板；可改为轻提示，或明确选择兼容旧版。下面三个阈值和常驻行仅旧版使用。',
         fields: [
+          { tier: 'core', path: ['moodMode'], label: '情绪模式', kind: 'select', desc: '控制情绪是否进入回复上下文',
+            long: '仅面板不发送任何提示；轻提示仅在状态明显时提供一句可忽略的风格提示；旧版用于对照。',
+            options: [
+              { value: 'panel', label: '仅面板（不注入）' },
+              { value: 'tone', label: '轻提示（只调语气）' },
+              { value: 'legacy', label: '旧版兼容' },
+            ] },
+          { tier: 'adv', path: ['cameraEnabled'], label: '摄像头工具（需重启）', kind: 'bool', desc: '默认不注册摄像头工具',
+            long: '只有主动开启后才注册，取决于平台、设备和授权；不影响记忆。' },
+          { tier: 'adv', path: ['moodUnwillingLog'], label: '记录旧版拒绝语句原文', kind: 'bool', desc: '默认关；可能包含对话内容',
+            long: '开启会把模型输出的相关原句写入本地旧版日志；关闭后不新增，不删除旧记录。' },
           { tier: 'core', path: ['moodEnabled'], label: '记账开关', kind: 'bool', desc: '关掉就整轮跳过',
-            long: '开：每轮结一次账，卡片里可能出现一行心情 · 关：不写库也不开口，情绪预览会停在旧值' },
+            long: '开：按当前模式记账；关：停止情绪计分和提示，记忆及工具仍可用。单独开启的旧版原文日志另算。' },
           { tier: 'adv', path: ['moodHalfLifeHours'], label: '心情半衰期（小时）', kind: 'int', min: 1, max: 168, desc: '越大回落到平静越慢',
             long: '心情多久回落到平静。越大越黏，越小越像当场情绪。' },
-          { tier: 'core', path: ['moodInjectDailyMax'], label: '一天最多说几次（次）', kind: 'int', min: 0, max: 50, desc: '心情那一行的日上限',
+          { tier: 'adv', path: ['moodInjectDailyMax'], label: '旧版播报日上限（次）', kind: 'int', min: 0, max: 50, desc: '心情那一行的日上限',
             long: '心情那一行每天最多出现几次；0 = 只记账，永不开口。' },
-          { tier: 'adv', path: ['moodInjectMinDelta'], label: '动几格才开口（格）', kind: 'num', min: 0, max: 100, step: 1, desc: '变化够大才值得说',
+          { tier: 'adv', path: ['moodInjectMinDelta'], label: '旧版播报阈值（格）', kind: 'num', min: 0, max: 100, step: 1, desc: '变化够大才值得说',
             long: '比上次开口时变化多少才算「值得说一句」；调大它会安静很多。' },
-          { tier: 'adv', path: ['moodInjectCooldownHours'], label: '两次之间至少隔（小时）', kind: 'num', min: 0, max: 168, step: 1, desc: '免得连着几轮都说',
+          { tier: 'adv', path: ['moodInjectCooldownHours'], label: '旧版播报冷却（小时）', kind: 'num', min: 0, max: 168, step: 1, desc: '免得连着几轮都说',
             long: '防止连续几轮都在说心情；跨过这个间隔才允许再开口。' },
-          { tier: 'core', path: ['moodChatLine'], label: '聊天常驻行「现在的心情」', kind: 'bool', desc: '每轮一行状态牌，不吃上面的配额',
+          { tier: 'adv', path: ['moodChatLine'], label: '旧版常驻心情行', kind: 'bool', desc: '每轮一行状态牌，不吃上面的配额',
             long: '开：每轮开头都有一行极短的心情牌（如「心情 38/100 平：照常说话。」），只读状态、不写库、不占日上限、不受动几格与冷却限制 · 关：回到只有四道闸放行才出现一行。' },
         ],
       },
@@ -194,19 +219,18 @@ window.__ModuleLoader__.load({
         form: 'memory',
         title: '注入与空间',
         hint: '每轮开头塞多少进上下文。',
-        long: '超预算时先砍联想再砍热区。空间换一格，写进去和想起来的都只看那一格。最后两项是闸门：一天最多真注入几次、联想太散就不换卡（拦下时沿用上一次的卡，不会把记忆抹掉）。',
+        long: '预算限制整张动态卡。切换空间不会擦除当前会话已有的历史，想隔离上下文请开新会话。计数参数不控制是否出卡。',
         fields: [
-          { tier: 'core', path: ['memoryCardEnabled'], label: '自动附带动态记忆卡', kind: 'bool', desc: '关闭仍保留文件导航和按需召回；不影响记忆写入' },
           { tier: 'core', path: ['budgetChars'], label: '注入字符上限（字）', kind: 'int', min: 50, max: 50000, desc: '整张记忆卡的硬预算',
             long: '整张记忆卡的硬预算，超了先砍联想再砍热区。' },
-          { tier: 'core', path: ['space'], label: '当前空间', kind: 'string', desc: '读写都只看这一格',
-            long: '记忆按空间隔离：换一格，写进去和想起来的都只看那一格。' },
+          { tier: 'core', path: ['space'], label: '当前空间', kind: 'string', desc: '切换后建议开新会话',
+            long: '空间约束新的落库与检索。已经进入旧会话的内容不会撤回。' },
           { tier: 'core', path: ['recentPairs'], label: '热区保留轮数（轮）', kind: 'int', min: 0, max: 100, desc: '最近几轮原样带着',
             long: '最近几轮对话原样带在身边，不用检索；调大很费 token。' },
-          { tier: 'core', path: ['cardDailyMax'], label: '每天最多注入几次（次）', kind: 'int', min: 0, max: 500, desc: '到顶就沿用上次的卡',
-            long: '到顶后沿用上次的卡，不再刷新——省 token 的刹车。' },
-          { tier: 'adv', path: ['cardMinConfidence'], label: '注入置信门槛（0~1）', kind: 'num', min: 0, max: 1, step: 0.01, desc: '太散就不换卡',
-            long: '本轮联想太散（低于它）就不换卡，避免乱塞无关旧事。' },
+          { tier: 'adv', path: ['cardDailyMax'], label: '记忆计数日上限（次）', kind: 'int', min: 0, max: 500, desc: '只限制计数和命中，不限制出卡',
+            long: '到顶仍可渲染；要关闭动态记忆卡，请到控制台关开关。' },
+          { tier: 'adv', path: ['cardMinConfidence'], label: '命中计数置信门槛（0~1）', kind: 'num', min: 0, max: 1, step: 0.01, desc: '低置信联想不计命中',
+            long: '低于门槛时不计命中，但仍可能生成卡片。' },
           { tier: 'adv', path: ['factMax'], label: '稳定事实条数（条）', kind: 'int', min: 0, max: 500, desc: '最多带几条关于你的事',
             long: '「关于你的事实」这一段最多带几条进卡片。' },
         ],
@@ -310,7 +334,7 @@ window.__ModuleLoader__.load({
           // 所以把真会改的两项（日上限、多久算安静）抬到常用，其余仍在高级。
           { tier: 'core', path: ['dailyCap'], label: '每天最多发几条（条）', kind: 'int', min: 0, max: 500, desc: '0 = 完全不主动开口',
             long: '主动消息的日上限；0 = 完全不主动开口。' },
-          { tier: 'adv', path: ['cooldownHours'], label: '两次之间至少隔（小时）', kind: 'num', min: 0, max: 720, step: 1, desc: '刚说过就不补一句',
+          { tier: 'adv', path: ['cooldownHours'], label: '旧版播报冷却（小时）', kind: 'num', min: 0, max: 720, step: 1, desc: '刚说过就不补一句',
             long: '刚说过话就不再补一句。' },
           { tier: 'core', path: ['silenceHours'], label: '多久没说话算安静（小时）', kind: 'num', min: 0, max: 720, step: 1, desc: '安静到这才有理由开口',
             long: '安静到这个程度才有理由主动开口。' },
@@ -524,6 +548,27 @@ window.__ModuleLoader__.load({
     }
 
     /** 写状态 → 给人看的一行字；没有状态就是空串（不占位）。 */
+    function effectiveContextOf(ctx, configured = {}) {
+      if (!ctx) return [
+        { label: '动态记忆卡', value: '未核实', hint: '宿主尚未返回状态；下面是配置项。' },
+        { label: '文件导航', value: '未核实', hint: '' },
+        { label: '情绪模式', value: '未核实', hint: '' },
+      ]
+      const nav = ctx.workspace
+      const ready = Array.isArray(nav?.available) ? nav.available.length : 0
+      const missing = Array.isArray(nav?.missing) ? nav.missing : []
+      const mode = { panel: '仅面板', tone: '轻提示', legacy: '旧版兼容' }[ctx.moodMode] ?? '未核实'
+      return [
+        { label: '动态记忆卡', value: ctx.memoryCardEnabled === true ? '开启' : '关闭',
+          hint: typeof configured?.memoryCardEnabled === 'boolean' && configured.memoryCardEnabled !== ctx.memoryCardEnabled
+            ? '运行值与设置不同；检查环境变量覆盖。' : '关闭不会移除旧会话里已有的卡。' },
+        { label: '文件导航', value: nav?.configured === false ? '未配置' : nav ? `${ready} / ${ready + missing.length} 已找到` : '未核实',
+          hint: nav?.configured === false ? '不会自动去别处读文件。' : missing.length ? `缺：${missing.join('、')}` : '找到文件不等于模型已读。' },
+        { label: '情绪模式', value: ctx.moodEnabled === false ? '关闭' : mode,
+          hint: '只调回复风格，不改变任务和权限。' },
+      ]
+    }
+
     const writeStateOf = (state) => {
       if (state === undefined || state === null) return ''
       const text = WRITE_TEXT[state.status]
@@ -2383,7 +2428,12 @@ window.__ModuleLoader__.load({
         const [tick, setTick] = React.useState(0)
         // 每个字段的写回执：key = 字段路径。写中…/已保存/失败：原因，就地显示。
         const [save, setSave] = React.useState({})
-        const saveStateFor = (key) => (state) => setSave((prev) => ({ ...prev, [key]: state }))
+        const saveStateFor = (key) => (state) => {
+          setSave((prev) => ({ ...prev, [key]: state }))
+          if (state.status === 'saved' && /(?:^|[.:])(?:memoryCardEnabled|moodMode|moodEnabled)$/.test(key)) {
+            setTick((n) => n + 1)
+          }
+        }
 
         /**
          * 当前页签（区 id）。开局三处按优先级认一遍：
@@ -2473,53 +2523,19 @@ window.__ModuleLoader__.load({
 
         // ───────────── 顶部状态条：一眼看「活着没有、对不对」 ─────────────
         const capRaw = pick(snaps.memory.value, ['cardDailyMax'])
-        const injectRec = memoryStatus?.cardInject ?? {}
-        const today = localDayKey()
-        const injectToday = injectRec.day === today ? Number(injectRec.count ?? 0) : 0
-        const capText = typeof capRaw === 'number' ? ` / ${capRaw}` : ''
-        const lastSkip = injectRec.lastSkip && injectRec.lastSkip.reason
-          ? `${String(injectRec.lastSkip.reason)}${injectRec.lastSkip.conf != null ? `（置信 ${Number(injectRec.lastSkip.conf).toFixed(2)}）` : ''}`
-          : ''
-        const taskOpen = memoryStatus?.taskStack?.open
         // 「它现在怎么想我」和诊断区都要这两样：情绪那一格、安装副本那一格。
-        const moodRec = Array.isArray(moodNow?.recent) ? (moodNow.recent[0] ?? null) : null
         const inst = memoryStatus?.install ?? null
         const chips = statusChipsOf(memoryStatus, moodNow, capRaw)
         const statusBar = h('div', {
           style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(112px, 1fr))', gap: '8px' },
         }, ...chips.map((c) => Stat(c.label, c.value, c.hint)))
 
-        // ───────────── 它现在怎么想我（只读预览） ─────────────
-        const previewLine = (label, text) => h('div', {
-          key: label,
-          style: { display: 'flex', gap: '8px', alignItems: 'baseline', minWidth: 0 },
-        },
-        h('span', { style: { fontSize: '11px', opacity: 0.5, minWidth: '72px', flexShrink: 0 } }, label),
-        h('span', { style: { fontSize: '12px', lineHeight: 1.5, minWidth: 0, overflowWrap: 'anywhere' } }, text),
-        )
-
-        const nowView = memoryStatus === null
-          ? h('p', { style: { fontSize: '11px', opacity: 0.55, margin: 0 } }, '读不到状态（/status 没回），下面是配置项。')
-          : h('div', {
-            style: {
-              display: 'flex', flexDirection: 'column', gap: '6px',
-              border: '1px solid rgba(128,128,128,0.18)', borderRadius: '10px',
-              padding: '10px 12px', background: 'rgba(128,128,128,0.04)',
-            },
-          },
-          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' } },
-            h('span', { style: { fontSize: '12px', fontWeight: 600 } }, '这一轮它会带什么进上下文'),
-            h('span', { style: { fontSize: '10px', opacity: 0.45 } }, '只读预览 · 这里不能改'),
-          ),
-          // 五行压两行（2026-11-07）：原来「记忆卡/在身上的/能想起来/情绪/任务栈」各占一行，
-          // 和上面那条状态条重复；现在合成「这一轮带什么」+「它现在什么状态」两句。
-          previewLine('这一轮', `卡 ${injectToday}${capText || ' 次'}${injectRec.lastChars ? ` · ${injectRec.lastChars} 字` : ''}`
-            + ` · 召回 ≤${pick(snaps.memory.value, ['recallMax']) ?? DASH} 条（${memoryStatus.axes?.scene ?? DASH} 场景）`
-            + (taskOpen ? ` · 手上 ${taskOpen} 条` : '')
-            + (lastSkip === '' ? '' : ` · 上次未计数：${lastSkip}`)),
-          previewLine('身上', `热区 ${memoryStatus.hot ?? 0} · 事实 ${memoryStatus.facts ?? 0} · 场景 ${memoryStatus.scenes ?? 0} · 日记 ${memoryStatus.diary ?? 0}`
-            + ` · 情绪 ${moodRec ? `${Math.round(Number(moodRec.mood))}` : DASH}`),
-          )
+        const settingsStatus = effectiveContextOf(memoryStatus?.context, snaps.memory.value)
+        const nowView = h('div', {
+          role: 'status', 'aria-live': 'polite', 'aria-label': '当前生效状态',
+          style: { display: 'grid', gap: '8px', margin: '6px 0 10px',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(148px, 1fr))' },
+        }, ...settingsStatus.map((c) => Stat(c.label, c.value, c.hint)))
 
         // ───────────── 危险与诊断：诊断统计（折叠里） ─────────────
         const diagStats = (() => {
@@ -2888,7 +2904,7 @@ window.__ModuleLoader__.load({
     exports.inject = ['slots']
     /** 纯函数，自检直接调，不用起浏览器。 */
     exports.__test = {
-      pick, writePath, resetPath, normalizeNumber, GROUPS, ZONES, ACTIONS, statusChipsOf, writeStateOf,
+      pick, writePath, resetPath, normalizeNumber, GROUPS, ZONES, ACTIONS, statusChipsOf, effectiveContextOf, writeStateOf,
       // 页签：地址栏/localStorage 两条路子都是纯函数，测试里直接调，不用起浏览器。
       TAB_KEY, parseTabHash, tabOf,
       // 图谱几何也是纯函数：测试和 scripts/graph-svg.mjs 借这一口直接调，不复制布局代码。

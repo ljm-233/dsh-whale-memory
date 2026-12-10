@@ -11,22 +11,9 @@ export const DB_FILE = 'corpus.db'
 export const JSONL_FILE = 'messages.jsonl'
 export const STYLE_FILE = 'style-profile.json'
 
-/** 已知的 AI openid（从群归档实测得出）。 */
-export const DEFAULT_AI_IDS = [
-  '42FFF41FEA18578BC2EC06861D1930A0', // Miyu (miyu-agent)
-  '1C282365D18006B61447EB7ACB963F60', // 大肥鱼（另一条 agent）
-]
-
-/** 已确认的真人 openid（从群归档实测）。 */
-export const DEFAULT_HUMAN_IDS = [
-  '8F0AA3985B0632ACDFE34F4778F881D1', // ljm_QvQ
-  'D073B690D65940C7601F32AC0DCE0F38', // 梁 / 大肥鱼（同一人切换）
-  '1F7AF24BA5272BD93E0C12506F4DC80D', // 辛会
-  'A0E7134000EF4DA19722C820EA7EAA1E', // 白磷
-  '4AC8E018B54B5B9438FA7F0DF5BE3646', // LinorInk
-  '4B7F7DACABE4917BF7429CA216B34A6D', // 星羽テンゲン
-  '95893600BDCA207E6D05AC03756AE3E9', // 子鱼
-]
+// A generic install has no identities. Operators may configure their own lists.
+export const DEFAULT_AI_IDS = Object.freeze([])
+export const DEFAULT_HUMAN_IDS = Object.freeze([])
 
 /** AI 文本特征权重。命中越多越可能是 AI。 */
 export const AI_FEATURES = [

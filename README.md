@@ -1,10 +1,10 @@
 # dsh-whale-memory
 
-> 0.29 候选分支：动态卡默认关闭，文件导航独立保留。行为、设置和实机验收见 [重写设计](docs/redesign.md)。
+> 0.29 候选分支：新安装使用当前 DSH profile 的独立库，不继承任何既有角色。动态卡默认关闭，文件导航单独配置，情绪默认只在面板可见。行为、设置和实机验收见 [重写设计](docs/redesign.md)。
 
 给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的长期记忆插件。版本号只写在 `package.json`（`lib/constants.mjs` 读回来，`GET /dsh-whale-memory/status` 里看得到）。
 
-它不指望「用户提到线索才去检索」。每轮它会自己拼一张小卡递给模型：我是谁、上次做到哪、今天写的日记、仍然成立的关于主人的事实、最近几轮、以及「和这次有关、你可能想起来」的几条。要深挖，另有一个工具按需回捞，读的是原文。
+打开动态记忆卡后，它会拼一张小卡递给模型：我是谁、上次做到哪、今天写的日记、仍然成立的关于主人的事实、最近几轮、以及「和这次有关、你可能想起来」的几条。要深挖，另有一个工具按需回捞，读的是原文。
 
 ## 它现在长什么样
 
@@ -89,7 +89,7 @@ node scripts/check-all.mjs
 
 「自动落盘 / 周记」那五项就是第二、三层脚本的开关与参数：
 
-- `groupDump.enabled`（自动落盘）、`groupDump.dir`（导出目录，默认 `~/.dsh/miyu/logs`）——脚本下次启动就读到；
+- `groupDump.enabled`（自动落盘）、`groupDump.dir`（导出目录，默认 profile 下的 `whale-memory/logs`）——脚本下次启动就读到；
 - `groupDump.intervalMinutes`（落盘间隔，1–1440）——**只影响渲染出来的 systemd timer**，改完要重跑 `node scripts/install-local.mjs --with-group-dump` 才换掉间隔；
 - `weekly.enabled`（周记）、`weekly.startDay`（一周从周几算，1=周一 … 7=周日）。
 

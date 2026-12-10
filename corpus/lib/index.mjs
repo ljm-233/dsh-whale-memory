@@ -47,10 +47,12 @@ export {
 } from './core.mjs'
 
 export function apply(ctx, config = {}) {
+  const profileDir = ctx.get?.('profileContext')?.dir
+  const base = profileDir ? join(profileDir, 'whale-corpus') : DEFAULT_DIR
   const dir = (() => {
     const raw = String(config.corpusPath ?? '').trim()
-    if (raw === '') return DEFAULT_DIR
-    return isAbsolute(raw) ? raw : resolve(DEFAULT_DIR, raw)
+    if (raw === '') return base
+    return isAbsolute(raw) ? raw : resolve(base, raw)
   })()
   mkdirSync(dir, { recursive: true })
 
@@ -185,7 +187,7 @@ export function apply(ctx, config = {}) {
   // ---- 风格注入：每轮首步把真人说话特征塞进上下文 ----
   ctx.on('agent/pre-step', async ({ step, signal }, next) => {
     const decision = await next()
-    if (decision.kind === 'reject' || step !== 1 || signal?.aborted) return decision
+    if (config.injectStyle !== true || decision.kind === 'reject' || step !== 1 || signal?.aborted) return decision
 
     const stylePath = join(dir, STYLE_FILE)
     if (!existsSync(stylePath)) return decision

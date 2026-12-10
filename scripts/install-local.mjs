@@ -40,6 +40,7 @@ if (flag('help') || argv.includes('-h')) {
   console.log(`用法: node scripts/install-local.mjs [选项]
 
   --profile <dir>        目标 profile（默认 ~/.dsh/profiles/web）
+  --with-companions     额外启用群聊语料和主动消息（默认不启用）
   --with-group-dump      顺带装第二层落盘定时器（写 ~/.config/systemd/user/ 并 enable --now）
   --render-units <dir>   只把 unit 模板渲染到 <dir>，不装包、不动 systemd
   --config <file.json>   换一份配置来渲染（默认读设置页那份）
@@ -87,7 +88,12 @@ if (renderDir) {
   process.exit(0)
 }
 
-const profile = flagValue('profile') ?? join(homedir(), '.dsh', 'profiles', 'web')
+if (flag('with-group-dump') && process.platform !== 'linux') {
+  console.error('systemd 组聊落盘仅支持 Linux；其它系统请只安装核心插件。')
+  process.exit(2)
+}
+
+const profile = flagValue('profile') ?? join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'profiles', 'web')
 
 const packages = [
   { dir: root, name: 'dsh-whale-memory' },
@@ -108,7 +114,8 @@ if (!Array.isArray(bundles)) {
   console.error('package.json 里没有 dsh.profile.bundles，先确认这是 DSH profile')
   process.exit(1)
 }
-for (const pkg of packages) if (!bundles.includes(pkg.name)) bundles.push(pkg.name)
+const enabled = flag('with-companions') ? packages : packages.slice(0, 1)
+for (const pkg of enabled) if (!bundles.includes(pkg.name)) bundles.push(pkg.name)
 
 const lock = join(profile, '.whale-install.lock')
 try { mkdirSync(lock) } catch (error) {

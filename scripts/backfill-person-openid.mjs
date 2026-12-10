@@ -16,7 +16,7 @@
  *   node scripts/backfill-person-openid.mjs --db /tmp/p0/memory.db --apply
  *   node scripts/backfill-person-openid.mjs --group-db /path/group-history.sqlite
  *
- * ⚠️ `--apply` 前先复制一份：`cp ~/.dsh/miyu/db/memory.db /tmp/p0/memory.db`。
+ * ⚠️ `--apply` 前先复制一份：`cp <your-memory.db> /tmp/p0/memory.db`。
  */
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -24,7 +24,7 @@ import { join } from 'node:path'
 import { openDb } from '../lib/core/db-open.mjs'
 import { GROUP_DB, ensureSpeakerColumns, toSpk } from '../lib/domain/speaker.mjs'
 
-const DEFAULT_DB = join(homedir(), '.dsh', 'miyu', 'db', 'memory.db')
+const DEFAULT_DB = process.env.WHALE_DB ?? ''
 
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(`--${name}`)
@@ -36,7 +36,7 @@ const value = (name, fallback = '') => {
 if (flag('help') || argv.includes('-h')) {
   console.log(`用法: node scripts/backfill-person-openid.mjs [选项]
 
-  --db <file>        记忆库（默认 ${DEFAULT_DB}）
+  --db <file>        记忆库（必填，或用 WHALE_DB）
   --group-db <file>  群档（默认 ${GROUP_DB}）
   --dry-run          只打印将要改的行（默认）
   --apply            真写：只更新 person.openid_full 一列
@@ -49,6 +49,7 @@ if (flag('help') || argv.includes('-h')) {
 const apply = flag('apply')
 const migrate = flag('migrate') || apply
 const dbPath = value('db', DEFAULT_DB)
+if (!dbPath) { console.error('请用 --db 指定你自己的库副本'); process.exit(2) }
 const groupDb = value('group-db', GROUP_DB)
 
 if (!existsSync(dbPath)) {

@@ -6,14 +6,12 @@
  * 绝不反向写 NEXT.md——双向同步是两套写入打架，最后一定有一边丢（brain-plan 第六节）。
  *
  *   node scripts/task-sync.mjs
- *   node scripts/task-sync.mjs --db /tmp/brain/memory.db --next ~/.dsh/miyu/db/NEXT.md
+ *   node scripts/task-sync.mjs --db /tmp/brain/memory.db --next /path/to/NEXT.md
  *   node scripts/task-sync.mjs --space default --dry-run
  *
  * 幂等：同一份 NEXT 跑两次，第二次三项计数都是 0。
  */
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { openDb } from '../lib/core/db-open.mjs'
 import { ensureTaskTable, parseOpen, syncFromNext, stackTop } from '../lib/tasks.mjs'
 
@@ -25,8 +23,9 @@ const flagValue = (name, fallback) => {
 }
 const dryRun = argv.includes('--dry-run')
 
-const nextPath = flagValue('next', join(homedir(), '.dsh', 'miyu', 'db', 'NEXT.md'))
-const dbPath = flagValue('db', process.env.WHALE_DB ?? join(homedir(), '.dsh', 'whale-memory', 'memory.db'))
+const nextPath = flagValue('next', '')
+const dbPath = flagValue('db', process.env.WHALE_DB ?? '')
+if (!dbPath || !nextPath) { console.error('请用 --db 和 --next 指定此实例的文件'); process.exit(2) }
 const space = flagValue('space', 'default')
 
 if (!existsSync(dbPath)) {

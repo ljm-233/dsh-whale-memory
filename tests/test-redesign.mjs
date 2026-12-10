@@ -112,8 +112,10 @@ test('nested Git checkout, untracked file, and a link outside the workspace', as
     { status: 'repository', root: nested, tracked: 'yes' })
   assert.equal((await inspectGitWorkspace(root, 'body/native3/scratch.cpp')).tracked, 'no')
   writeFileSync(join(base, 'outside.txt'), 'fixture')
-  symlinkSync(join(base, 'outside.txt'), join(root, 'link.txt'))
-  assert.equal((await inspectGitWorkspace(root, 'link.txt')).status, 'outside-workspace')
+  try {
+    symlinkSync(join(base, 'outside.txt'), join(root, 'link.txt'), 'file')
+    assert.equal((await inspectGitWorkspace(root, 'link.txt')).status, 'outside-workspace')
+  } catch (error) { if (process.platform !== 'win32' || error.code !== 'EPERM') throw error }
 })
 
 test('installer leaves invalid profiles intact and stages all three packages in a valid fixture', (t) => {
@@ -141,5 +143,130 @@ test('installer leaves invalid profiles intact and stages all three packages in 
   const result = install()
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.deepEqual(JSON.parse(readFileSync(packagePath)).dsh.profile.bundles,
+    ['unrelated', 'dsh-whale-memory'])
+  const companion = spawnSync(process.execPath, ['scripts/install-local.mjs', '--profile', root, '--with-companions'], { encoding: 'utf8' })
+  assert.equal(companion.status, 0, companion.stderr)
+  assert.deepEqual(JSON.parse(readFileSync(packagePath)).dsh.profile.bundles,
     ['unrelated', 'dsh-whale-memory', 'dsh-group-corpus', 'dsh-proactive-message'])
+})
+
+test('delayed associations cannot query a different space or revive after eviction', async () => {
+  const { createCardSources } = await import('../lib/domain/recall-assoc.mjs')
+  const queries = []
+  let space = 'alpha', enabled = true, unlock
+  const sources = createCardSources({
+    db: { prepare: () => ({ all: (...args) => { queries.push(args); return [] } }) },
+    space: () => space, recentPairs: () => 3, recallMax: () => 2, enabled: () => enabled,
+    scorer: { scoreCold: () => ({ scored: [], mode: 'test' }) },
+    embed: () => new Promise((resolve) => { unlock = () => resolve([[1]]) }),
+  })
+  const old = sources.associate('same', 'an old question')
+  const resolveOld = unlock
+  space = 'beta'
+  assert.equal(sources.assocStateOf('same', 'beta'), null)
+  resolveOld()
+  assert.equal(await old, '')
+  assert.deepEqual(queries, [])
+  const first = sources.associate('same', 'the first question')
+  const firstUnlock = unlock
+  sources.invalidateAssociation('same')
+  const replacement = sources.associate('same', 'the fresh question')
+  const freshUnlock = unlock
+  firstUnlock()
+  await first
+  assert.deepEqual(queries, [])
+  freshUnlock()
+  await replacement
+  assert.ok(queries.length > 0)
+  enabled = false
+  assert.equal(sources.assocStateOf('same'), null)
+  assert.equal(await sources.associate('same', 'must not embed when off'), '')
+  enabled = true
+  assert.equal(sources.assocStateOf('same'), null)
+})
+
+test('whole card budget includes framing and task text, custom space omits global diary', async (t) => {
+  const { createRecall } = await import('../lib/domain/recall-card.mjs')
+  const db = dbAt(fixture(t))
+  try {
+    db.prepare('INSERT INTO diary(day,text,created_at) VALUES(?,?,?)').run('2026-09-01','GLOBAL_DIARY_MARKER',1)
+    const recall = createRecall({
+      db, space: () => 'private-fixture', budgetChars: () => 67, bumpStat: () => {},
+      includeWorkspace: false, recentPairs: () => 3, factMax: () => 3,
+      taskLine: () => '任务：' + '测试'.repeat(100),
+    })
+    const card = recall.card({ session: { id: 'fixture' } })
+    assert.ok(card.length && card.length <= 67)
+    assert.match(card, /任务/)
+    assert.doesNotMatch(card, /GLOBAL_DIARY_MARKER/)
+  } finally { db.close() }
+})
+
+test('tone policy ignores failures, quoted text and ordinary short technical answers', async () => {
+  const { judgeTone, toneHint } = await import('../lib/domain/mood-policy.mjs')
+  for (const signal of [
+    { kind: 'error', assistantTexts: ['我很开心'] },
+    { kind: 'completed', assistantTexts: ['“我很开心”是引用。', '`我有点累了`'], userTexts: ['厉害、我很难过'], hour: 2, turnStreak: 99 },
+    { kind: 'completed', assistantTexts: ['路径错了。重试。'] },
+  ]) assert.deepEqual(judgeTone(signal).evidence, [])
+  const mood = judgeTone({ kind: 'completed', assistantTexts: ['我也很开心。'] })
+  assert.equal(mood.dims.happy, 5)
+  assert.deepEqual(mood.evidence, ['语气信号：开心'])
+  assert.equal(toneHint({ dims: {} }), '')
+  assert.match(toneHint({ dims: { happy: 13 } }), /不改变任务、工具、权限/)
+})
+
+test('panel, tone and off rendering do not write or emit old broadcasts', async (t) => {
+  const { saveState, initState, applyMoodTurn } = await import('../lib/domain/mood.mjs')
+  const { createMoodLines } = await import('../lib/domain/mood-lines.mjs')
+  const db = dbAt(fixture(t))
+  try {
+    let active = true, mode = 'panel'
+    const cfg = { activeSpace: () => 'default', moodEnabled: () => active, moodMode: () => mode, moodHalfLifeMin: () => 60 }
+    const now = Date.now()
+    const result = applyMoodTurn(db, { policy: 'tone', signal: { at: now, kind: 'completed', assistantTexts: ['我很开心，内部测试原句。'] } })
+    assert.equal(result.state.reason, '语气信号：开心')
+    const s = initState(now)
+    s.dims.happy = 20
+    saveState(db, 'default', s)
+    const writes = () => db.prepare('SELECT total_changes() n').get().n
+    const before = writes()
+    const ui = createMoodLines({ db, cfg })
+    assert.equal(ui.moodChatState(), '')
+    mode = 'tone'
+    const hint = ui.moodChatState()
+    assert.match(hint, /稍显轻快/)
+    for (let i=0; i<5; i++) {
+      assert.equal(ui.moodChatState(), hint)
+      assert.equal(ui.moodContextLine(), '')
+    }
+    active = false
+    assert.equal(ui.moodChatState(), '')
+    assert.equal(writes(), before)
+  } finally { db.close() }
+})
+
+test('clean profiles start isolated even with a legacy persona and old workspace beside them', async (t) => {
+  const { createLocalFiles } = await import('../lib/domain/local-files.mjs')
+  const { buildDesk } = await import('../lib/desk.mjs')
+  const { DEFAULT_AI_IDS, DEFAULT_HUMAN_IDS } = await import('../corpus/lib/core.mjs')
+  const root = fixture(t)
+  mkdirSync(join(root, 'notes'))
+  writeFileSync(join(root, 'notes', 'VOICE.md'), 'LEGACY_PERSONA_MARKER')
+  const a = createConfigView({ config: {}, profileDir: join(root, 'one') })
+  const b = createConfigView({ config: { instanceLabel: '新鱼' }, profileDir: join(root, 'two') })
+  assert.equal(a.memoryDir, join(root, 'one', 'whale-memory'))
+  assert.equal(b.memoryDir, join(root, 'two', 'whale-memory'))
+  assert.equal(a.instanceLabel(), '')
+  assert.equal(b.instanceLabel(), '新鱼')
+  assert.equal(workspaceNavigation({ memoryDir: a.memoryDir }).configured, false)
+  assert.equal(a.memoryCardEnabled(), false)
+  assert.deepEqual([...DEFAULT_AI_IDS, ...DEFAULT_HUMAN_IDS], [])
+  const db = dbAt(a.memoryDir)
+  try {
+    const files = createLocalFiles({ config: {}, memoryDir: a.memoryDir, db, bumpStat: () => {} })
+    assert.equal(files.preferencePath, join(a.memoryDir, 'PREFERENCE.md'))
+    assert.equal(files.readRules(), '')
+    assert.doesNotMatch(buildDesk(db).text, /米鱼|Miyu|LEGACY_PERSONA_MARKER/)
+  } finally { db.close() }
 })

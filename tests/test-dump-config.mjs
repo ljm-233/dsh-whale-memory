@@ -29,10 +29,10 @@ const write = (name, body) => {
   const cfg = loadLayerConfig({ profileFile: join(dir, 'nope.yml') })
   assert.equal(cfg.source, 'defaults')
   assert.deepEqual(cfg.groupDump, { ...LAYER_DEFAULTS.groupDump, dir: cfg.groupDump.dir })
-  assert.equal(cfg.groupDump.enabled, true)
+  assert.equal(cfg.groupDump.enabled, false)
   assert.equal(cfg.groupDump.intervalMinutes, 10)
-  assert.ok(cfg.groupDump.dir.endsWith('/.dsh/miyu/logs'), `默认导出目录：${cfg.groupDump.dir}`)
-  assert.equal(cfg.weekly.enabled, true)
+  assert.ok(cfg.groupDump.dir === join(dir, 'whale-memory', 'logs'), `默认导出目录：${cfg.groupDump.dir}`)
+  assert.equal(cfg.weekly.enabled, false)
   assert.equal(cfg.weekly.startDay, 1)
   console.log('OK 默认值')
 }

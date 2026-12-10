@@ -10,13 +10,11 @@
  * 三段分开是为了分清病因：池里没有 ≠ 分低 ≠ 被预算挤掉。
  *
  * 跑法：
- *   node scripts/probe-recall.mjs                      # 默认真库（只读）+ 20 轮
+ *   node scripts/probe-recall.mjs                      # 需要显式指定库（只读）+ 20 轮
  *   node scripts/probe-recall.mjs --db /tmp/x.db --trials 50
  *   node scripts/probe-recall.mjs --json /tmp/probe.json
  */
 import { createRequire } from 'node:module'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { writeFileSync } from 'node:fs'
 
 const require = createRequire(import.meta.url)
@@ -36,7 +34,8 @@ const argOf = (name, dflt) => {
   const i = argv.indexOf(`--${name}`)
   return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : dflt
 }
-const DB_PATH = argOf('db', process.env.WHALE_DB ?? join(homedir(), '.dsh', 'miyu', 'db', 'memory.db'))
+const DB_PATH = argOf('db', process.env.WHALE_DB ?? '')
+if (!DB_PATH) { console.error('请用 --db 指定你自己的记忆库'); process.exit(2) }
 const TRIALS = Math.max(1, Number(argOf('trials', 20)) || 20)
 const JSON_OUT = argOf('json', '')
 

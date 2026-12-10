@@ -265,7 +265,7 @@ const mount = (extra = {}, routesOut = new Map()) => {
     },
     effect,
   }
-  apply(ctx, { memoryPath: dir, preferencePath: join(dir, 'PREFERENCE.md'), ...extra })
+  apply(ctx, { moodMode: 'legacy', moodUnwillingLog: true, memoryPath: dir, preferencePath: join(dir, 'PREFERENCE.md'), ...extra })
   return { handlers: handlers, routes: routesOut, dir, contexts }
 }
 

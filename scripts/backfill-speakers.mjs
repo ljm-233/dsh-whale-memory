@@ -13,7 +13,7 @@
  *   node scripts/backfill-speakers.mjs --db /tmp/p0/memory.db --apply
  *   node scripts/backfill-speakers.mjs --limit 200 --apply --db /tmp/p0/memory.db
  *
- * ⚠️ `--apply` 前先把库复制一份：`cp ~/.dsh/miyu/db/memory.db /tmp/p0/memory.db`。
+ * ⚠️ `--apply` 前先把库复制一份：`cp <your-memory.db> /tmp/p0/memory.db`。
  */
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -23,7 +23,7 @@ import {
   GROUP_DB, WINDOW_MS, alignSpeaker, ensurePersonRow, ensureSpeakerColumns, readGroupWindow, regexSpeaker,
 } from '../lib/domain/speaker.mjs'
 
-const DEFAULT_DB = join(homedir(), '.dsh', 'miyu', 'db', 'memory.db')
+const DEFAULT_DB = process.env.WHALE_DB ?? ''
 
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(`--${name}`)
@@ -35,7 +35,7 @@ const value = (name, fallback = '') => {
 if (flag('help') || argv.includes('-h')) {
   console.log(`用法: node scripts/backfill-speakers.mjs [选项]
 
-  --db <file>        记忆库（默认 ${DEFAULT_DB}）
+  --db <file>        记忆库（必填，或用 WHALE_DB）
   --group-db <file>  群档（默认 ${GROUP_DB}）
   --limit <n>        只处理最近 n 条候选（按 t 倒序）
   --dry-run          只统计，不写库（默认）
@@ -43,7 +43,7 @@ if (flag('help') || argv.includes('-h')) {
   --migrate          先补 spk/imp 列与 person 表（幂等，只加列不动数据；库副本上跑 dry-run 时需要）
   --help, -h         看这段
 
-先复制一份再 apply：cp ~/.dsh/miyu/db/memory.db /tmp/p0/memory.db
+先复制一份再 apply：cp <your-memory.db> /tmp/p0/memory.db
 `)
   process.exit(0)
 }
@@ -51,6 +51,7 @@ if (flag('help') || argv.includes('-h')) {
 const apply = flag('apply')
 const migrate = flag('migrate') || apply
 const dbPath = value('db', DEFAULT_DB)
+if (!dbPath) { console.error('请用 --db 指定你自己的库副本'); process.exit(2) }
 const groupDb = value('group-db', GROUP_DB)
 const limit = Math.max(0, Math.trunc(Number(value('limit', '0')) || 0))
 

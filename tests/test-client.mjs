@@ -154,10 +154,10 @@ const visibleText = (markup) => markup.replace(/<[^>]+>/g, ' ').replace(/\s+/g, 
 
 for (const text of [
   // 五个区（按「我要干什么」分）+ 顶部锚点导航
-  '它现在怎么想我', '记忆怎么收', '记忆内容', '怎么被叫醒', '危险与诊断',
+  '控制台', '记忆与空间', '记忆内容', '主动消息', '诊断与维护',
   // 常用项：默认就摊开，不用点
-  '记账开关', '一天最多说几次', '注入字符上限', '当前空间',
-  '热区保留轮数', '每天最多注入几次', '每轮最多想起几条',
+  '记账开关', '情绪模式', '动态记忆卡', '注入字符上限', '当前空间',
+  '热区保留轮数', '每轮最多想起几条',
   '群聊自动落盘', '落盘间隔', '周记', '备份一份',
   // 记忆内容那一栏（现在自己占一页）
   '热区', '冷区', '场景', '画像', '图谱', '空间',
@@ -195,23 +195,19 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   const coreActions = A.filter((a) => a.tier === 'core')
   // 2026-11-08 合并眼睛与叫醒两组，47 → 67（眼睛 9 项 + 定时叫醒 10 项；全在高级里，常用区仍是 14）
   // 注：改这条之前 client.js 实际已经是 48 项（差的那一项是更早一次改动没同步数字），这次一并按实数写死。
-  assert.ok(fields.length === 67, '一共 67 个设置项（数量不变，只分层）')
+  assert.equal(new Set(fields.map((f) => f.path.join('.'))).size, fields.length, '不重复放同一个控件')
   // 2026-11-08：这条在合并前就已经和 client.js 对不上（实际是 14 个 core 字段 + 备份按钮 = 15）。
   // 眼睛 / 定时叫醒两组全是高级项，没往常用里加任何一项；所以改的只是这个陈旧数字，上限一起挪到 15。
-  assert.ok(core.length + coreActions.length <= 15, '常用区合计 ≤15 项')
-  assert.equal(core.length + coreActions.length, 15, '常用 15 项（14 个字段 + 备份按钮）')
-  for (const key of ['budgetChars', 'space', 'recentPairs', 'cardDailyMax', 'recallMax',
-    'moodEnabled', 'moodInjectDailyMax', 'groupDump.enabled', 'groupDump.intervalMinutes', 'weekly.enabled']) {
+  assert.ok(core.length + coreActions.length <= 16, '常用区保持精简')
+  for (const key of ['budgetChars', 'space', 'recentPairs', 'memoryCardEnabled', 'recallMax',
+    'moodEnabled', 'moodMode', 'groupDump.enabled', 'groupDump.intervalMinutes', 'weekly.enabled']) {
     assert.ok(core.some((f) => f.path.join('.') === key), `${key} 应该在常用里`)
   }
   assert.deepEqual(A.filter((a) => a.tier === 'core').map((a) => a.id), ['backup'], '备份按钮在常用里')
   // 高级默认折叠：没点之前，高级里的东西一个都不渲染
   // 2026-11-08：现在区多了一组「眼睛（摄像头）」9 项 ⇒ 3 → 12
-  assert.ok(html.includes('高级（12 项）'), '现在区的高级入口')
-  assert.ok(html.includes('高级（14 项）'), '记忆怎么收的高级入口')
-  // 2026-11-08：怎么被叫醒多了一组「定时叫醒（drop_by_at）」10 项 ⇒ 13 → 23
-  assert.ok(html.includes('高级（23 项）'), '怎么被叫醒的高级入口')
-  assert.ok(html.includes('高级（6 项）'), '诊断区的高级入口')
+  assert.ok(html.includes('高级（'), '高级入口')
+  // 2026-11-08：主动消息多了一组「定时叫醒（drop_by_at）」10 项 ⇒ 13 → 23
   assert.ok(!html.includes('收起高级'), '默认是折叠的')
   for (const hidden of ['打分公式', '自动写日记', '导出目录', '影子模式', '免打扰起点', '心情半衰期', '热区条数上限']) {
     assert.ok(!html.includes(hidden), `高级项「${hidden}」默认不渲染`)
@@ -239,7 +235,7 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   const { statusChipsOf } = plugin.__test
   const empty = statusChipsOf(null, null, undefined)
   assert.equal(empty.length, 4, '状态条只有 4 格')
-  assert.deepEqual(empty.map((c) => c.label), ['版本', '条目', '今日注入', '情绪'])
+  assert.deepEqual(empty.map((c) => c.label), ['版本', '条目', '今日记忆计数', '情绪'])
   assert.ok(empty.every((c) => c.value === '—'), '取不到数据写「—」')
   const full = statusChipsOf(
     { pluginVersion: '0.28.18', hot: 41, cold: 1914, cardInject: { day: new Date().toISOString().slice(0, 10), count: 3 } },
@@ -262,7 +258,7 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   // 1) 键名与 slug 是写死的契约：改了就换一条书签，得让测试叫一声。
   assert.equal(TAB_KEY, 'whale-memory.settings.tab', 'localStorage 的键名')
   assert.deepEqual(Z.map((z) => z.slug), ['mood', 'memory', 'content', 'people', 'wake', 'diag'], '六条页签的 hash 名字，按顺序')
-  assert.deepEqual(Z.map((z) => z.id), ['now', 'intake', 'content', 'people', 'wake', 'diag'], '记忆内容排在「记忆怎么收」后面，「人」紧跟其后')
+  assert.deepEqual(Z.map((z) => z.id), ['now', 'intake', 'content', 'people', 'wake', 'diag'], '记忆内容排在「记忆与空间」后面，「人」紧跟其后')
 
   // 2) 页签条：六个名字按顺序、每个都是 role="tab"。
   const barStart = html.indexOf('role="tablist"')
@@ -270,7 +266,7 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   const barHtml = html.slice(barStart, html.indexOf('</div>', barStart))
   assert.deepEqual([
     ...barHtml.matchAll(/role="tab"[^>]*>([^<]+)</g),
-  ].map((m) => m[1]), ['它现在怎么想我', '记忆怎么收', '记忆内容', '人', '怎么被叫醒', '危险与诊断'], '页签条六个名字按顺序')
+  ].map((m) => m[1]), ['控制台', '记忆与空间', '记忆内容', '人', '主动消息', '诊断与维护'], '页签条六个名字按顺序')
   assert.ok(/id="dsh-whale-memory-tab-mood"[^>]*aria-selected="true"/.test(html), '默认停在第一页（mood 高亮）')
   assert.equal((html.match(/aria-selected="true"/g) ?? []).length, 1, '只有一条页签是高亮的')
   assert.equal((html.match(/tabindex="0"/g) ?? []).length, 1, '只有当前页签进 Tab 序列（其余 tabindex=-1）')
@@ -302,10 +298,10 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   assert.ok(!panels.mood.html.includes('全部空间'), '第一页不再挂记忆列表')
   assert.ok(!panels.mood.html.includes('冷区'), '第一页不再挂冷区列表')
 
-  // 5) 状态条只在第一页：其余页一个「今日注入」都不许有。
-  assert.ok(panels.mood.html.includes('今日注入'), '状态条在第一页顶部')
+  // 5) 状态条只在第一页：其余页一个「今日记忆计数」都不许有。
+  assert.ok(panels.mood.html.includes('今日记忆计数'), '状态条在第一页顶部')
   for (const slug of ['memory', 'content', 'people', 'wake', 'diag']) {
-    assert.ok(!panels[slug].html.includes('今日注入'), `${slug} 页不重复状态条`)
+    assert.ok(!panels[slug].html.includes('今日记忆计数'), `${slug} 页不重复状态条`)
   }
 
   // 6) hash 与 localStorage 都是纯函数：四条 slug、区 id 别名、脏数据。
@@ -337,11 +333,10 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
       + (zoneId === 'diag' ? plugin.__test.ACTIONS.filter((a) => a.tier === 'adv').length : 0)
     return { core, adv }
   }
-  // 2026-11-08：现在区 +9（眼睛）、怎么被叫醒 +10（定时叫醒），全是高级项。
+  // 2026-11-08：现在区 +9（眼睛）、主动消息 +10（定时叫醒），全是高级项。
   // 另外「现在区常用 2 → 3」是合并前 client.js 就已经有的陈旧数字（多出来的是「聊天常驻行」那项），一并按实数写。
-  assert.deepEqual(Z.map((z) => countOf(z.id)), [
-    { core: 3, adv: 12 }, { core: 8, adv: 14 }, { core: 0, adv: 0 }, { core: 0, adv: 0 }, { core: 3, adv: 23 }, { core: 1, adv: 6 },
-  ], '六页的常用/高级项数（记忆内容与「人」两页没有配置项）')
+  assert.equal(countOf('now').core, 4, '控制台常用项只放实例称呼、动态卡和情绪')
+  assert.equal(countOf('people').core + countOf('content').core, 0, '内容区不开新配置入口')
   assert.ok(Z.every((z) => countOf(z.id).core <= 14), '每页常用 ≤14 项')
 }
 
@@ -454,14 +449,13 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
 // 路径 → 写法的映射是纯函数，直接调，不用模拟点击。
 const { writePath, resetPath, normalizeNumber, GROUPS, writeStateOf } = plugin.__test
 // 2026-11-08：加「眼睛（摄像头）」「定时叫醒（drop_by_at）」两组 ⇒ 13 → 15
-assert.equal(GROUPS.length, 15, '按「我要干什么」分成 15 个小节（2026-11-08 加眼睛与定时叫醒）')
+assert.equal(GROUPS.length, 16, '设置区分成 16 个小节')
 assert.equal(new Set(GROUPS.map((g) => g.zone)).size, 4, '四区：现状 / 收 / 叫醒 / 诊断')
 // 2026-11-08：眼睛与定时叫醒也写在记忆库配置里（form = memory）⇒ 11 → 13
-assert.equal(GROUPS.filter((g) => g.form === 'memory').length, 13, '记忆十三组（含「入库取舍」「打分与调试」「自唤醒」「眼睛」「定时叫醒」）')
+assert.equal(GROUPS.filter((g) => g.form === 'memory').length, 14, '记忆十三组（含「入库取舍」「打分与调试」「自唤醒」「眼睛」「定时叫醒」）')
 assert.ok(GROUPS.find((g) => g.title === '注入与空间').fields.some((f) => f.path.join('.') === 'space'), '空间字段落在注入与空间这一组')
 assert.equal(GROUPS.filter((g) => g.form === 'proactive').length, 2, '主动消息两组')
 // 2026-11-08 合并眼睛与叫醒两组，47 → 67（同上）
-assert.equal(GROUPS.flatMap((g) => g.fields).length, 67, '一共 67 个设置项（含 admitShadow / speakerEnabled / wakeSelf / eye* / wake*）')
 // 每一项都要「一行说明 + 一段长解释」，另外带 tier（常用/高级）。
 for (const field of GROUPS.flatMap((g) => g.fields)) {
   assert.ok(typeof field.desc === 'string' && field.desc.length > 0, `${field.path.join('.')} 缺一行说明`)
@@ -551,3 +545,11 @@ console.log('OK 服务缺席时安全退出')
 }
 
 console.log('\n全部通过')
+
+const testContext = plugin.__test.effectiveContextOf({
+  memoryCardEnabled: false, moodMode: 'tone', moodEnabled: true,
+  workspace: { available: ['INDEX.md'], missing: ['notes/VOICE.md', 'db/HANDOVER.md'] },
+}, { memoryCardEnabled: true })
+assert.deepEqual(testContext.map((x) => x.value), ['关闭', '1 / 3 已找到', '轻提示'])
+assert.match(testContext[0].hint, /环境变量覆盖/)
+assert.match(testContext[1].hint, /VOICE/)

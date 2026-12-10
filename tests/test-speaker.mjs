@@ -130,7 +130,7 @@ test('A4 对齐只会认唯一说话人：歧义与零命中都留空', () => {
 test('B1 写入带说话人：群档唯一对齐 → entries.spk 是 8 位', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wm-speaker-g-'))
   const gdb = fakeGroupDb(dir, [[LJM, '米鱼，把这条记下来', Date.now()]])
-  const { handlers, dir: memDir } = mount({ speakerGroupDb: gdb })
+  const { handlers, dir: memDir } = mount({ speakerGroupDb: gdb, speakerEnabled: true })
   runTurn(handlers, '米鱼，把这条记下来')
   const row = await lastSpk(memDir)
   assert.equal(row.spk, '8F0AA398')
@@ -140,7 +140,7 @@ test('B1 写入带说话人：群档唯一对齐 → entries.spk 是 8 位', asy
 test('B2 归一对不上就不写：宁可留空，不许猜', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wm-speaker-m-'))
   const gdb = fakeGroupDb(dir, [[LJM, '完全无关的一句', Date.now()]])
-  const { handlers, dir: memDir } = mount({ speakerGroupDb: gdb })
+  const { handlers, dir: memDir } = mount({ speakerGroupDb: gdb, speakerEnabled: true })
   runTurn(handlers, '这句在群档里没有')
   const row = await lastSpk(memDir)
   assert.equal(row.spk, '')
@@ -150,14 +150,14 @@ test('B3 歧义（同期两人同文）也不写', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wm-speaker-a-'))
   const now = Date.now()
   const gdb = fakeGroupDb(dir, [[LJM, '你听见了吗', now], [FISH, '你听见了吗', now + 1000]])
-  const { handlers, dir: memDir } = mount({ speakerGroupDb: gdb })
+  const { handlers, dir: memDir } = mount({ speakerGroupDb: gdb, speakerEnabled: true })
   runTurn(handlers, '你听见了吗')
   const row = await lastSpk(memDir)
   assert.equal(row.spk, '')
 })
 
 test('B4 正文自带 `senderId` 时直接认，不用查群档', async () => {
-  const { handlers, dir: memDir } = mount({ speakerGroupDb: join(tmpdir(), 'nope.sqlite') })
+  const { handlers, dir: memDir } = mount({ speakerGroupDb: join(tmpdir(), 'nope.sqlite'), speakerEnabled: true })
   runTurn(handlers, `<dsh_im_source>{"senderId":"${FISH}"}</dsh_im_source> 在吗`)
   const row = await lastSpk(memDir)
   assert.equal(row.spk, '1C282365')

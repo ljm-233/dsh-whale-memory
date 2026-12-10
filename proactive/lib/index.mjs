@@ -15,7 +15,7 @@ import { join, resolve, isAbsolute } from 'node:path'
 
 import {
   DEFAULT_DIR, STATE_FILE, TASKS_FILE, TICK_MS, COOLDOWN_MS, SILENCE_MS,
-  QUIET_START, QUIET_END, DAILY_CAP, MEMORY_DB,
+  QUIET_START, QUIET_END, DAILY_CAP,
   INITIATIVE_CAP, INITIATIVE_GAP_MS, SELF_WAKE_CAP, NUDGE_QUIET_MS,
   isQuietHours, shouldSend, hasFreshEvents, textOfMessage, clampText,
   allowsInitiative, shouldSelfWake, addTask, completeTask, pickOpenTask,
@@ -51,10 +51,13 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  const profileDir = ctx.get?.('profileContext')?.dir
+  const base = profileDir ? join(profileDir, 'whale-proactive') : DEFAULT_DIR
+  const memoryDb = String(config.memoryDb ?? '').trim() || (profileDir ? join(profileDir, 'whale-memory', 'memory.db') : '')
   const dir = (() => {
     const raw = String(config.statePath ?? '').trim()
-    if (raw === '') return DEFAULT_DIR
-    return isAbsolute(raw) ? raw : resolve(DEFAULT_DIR, raw)
+    if (raw === '') return base
+    return isAbsolute(raw) ? raw : resolve(base, raw)
   })()
   mkdirSync(dir, { recursive: true })
   const statePath = join(dir, STATE_FILE)
@@ -229,9 +232,9 @@ export function apply(ctx, config = {}) {
     let text = typeof opts.text === 'string' ? opts.text.trim() : ''
 
     // 显式给了文字就直接发，不再从记忆里找素材。
-    if (text === '' && existsSync(MEMORY_DB)) {
+    if (text === '' && memoryDb !== '' && existsSync(memoryDb)) {
       try {
-        const db = new DatabaseSync(MEMORY_DB, { readOnly: true, timeout: 5000 })
+        const db = new DatabaseSync(memoryDb, { readOnly: true, timeout: 5000 })
         memo = pickFollowUp(db)
         db.close()
         if (memo) {
@@ -476,6 +479,7 @@ try {
 } catch { /* 没有 schemastery 就退化成无 schema */ }
 
 export const Config = z === null ? undefined : z.object({
+  memoryDb: z.string().default(''),
   /** 用哪个机器人发。 */
   botId: z.string().default(''),
   /** 发到哪（群或单聊的目标 id）。 */
