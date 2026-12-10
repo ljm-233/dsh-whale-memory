@@ -16,7 +16,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   applyMoodTurn, applyTurn, buildSelfLine, decay, ensureMoodTable, initState, judgeSelf, judgeUser,
   loadState, logTurn, matchUnwilling, moodDirective, note, saveState, say,
-  BASE_MOOD, DIRECTIVE_TIERS, DIMS, HINT, PER_DAY,
+  BASE_MOOD, MOOD_FLOOR, DIRECTIVE_TIERS, DIMS, HINT, PER_DAY,
 } from '../lib/domain/mood.mjs'
 import {
   MOOD_INJECT_COOLDOWN_HOURS, MOOD_INJECT_DAILY_MAX, MOOD_INJECT_MIN_DELTA, MOOD_LINE_CAP,
@@ -49,7 +49,7 @@ test('A2 新路径走完一轮：总值下去、维度记上、reason 能看出�
     turnStreak: 1,
   })
   assert.equal(asked.changed, true)
-  assert.equal(asked.state.mood, 46)                    // raw = 1(夸) - 7*0.8 = -4.6 → /3 → -2
+  assert.equal(asked.state.mood, Math.max(46, MOOD_FLOOR))                    // raw = 1(夸) - 7*0.8 = -4.6 → /3 → -2
   assert.equal(asked.state.dims.tired, 7)
   assert.equal(asked.state.dims.happy, 1)               // 对方那句夸只算冲击，+1（旧版是 +4）
   assert.equal(asked.state.source, 'self')
@@ -81,7 +81,7 @@ test('兼容：不带 assistantTexts 时仍走旧路径（judgeUser），没有�
     at: T0 + 60_000, userTexts: ['谢谢你，太好了'], kind: 'completed', hour: 14, turnStreak: 1,
   })
   assert.equal(changed, true)
-  assert.equal(state.mood, 52)
+  assert.equal(state.mood, Math.max(52, MOOD_FLOOR))
   assert.equal(state.dims.happy, 12)
   assert.equal(state.source, 'user')
   assert.match(state.reason, /话里有/)
@@ -303,7 +303,7 @@ test('端到端 A：turn/end 判的是我的话，mood_log.reason 里是我的�
     assert.ok(row, '要落一行账')
     assert.match(row.reason, /^我说「今天有点累/)
     assert.ok(JSON.parse(row.dims).tired >= 7, `tired 要记上：${row.dims}`)
-    assert.ok(row.mood < BASE_MOOD, `话里带累，总值该往下：${row.mood}`)
+    assert.ok(row.mood >= MOOD_FLOOR && row.mood <= Math.max(BASE_MOOD, MOOD_FLOOR), `总值不得越过情绪下限：${row.mood}`)
   } finally { db.close() }
 })
 

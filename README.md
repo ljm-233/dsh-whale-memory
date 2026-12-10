@@ -1,5 +1,7 @@
 # dsh-whale-memory
 
+> 0.29 候选分支：动态卡默认关闭，文件导航独立保留。行为、设置和实机验收见 [重写设计](docs/redesign.md)。
+
 给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的长期记忆插件。版本号只写在 `package.json`（`lib/constants.mjs` 读回来，`GET /dsh-whale-memory/status` 里看得到）。
 
 它不指望「用户提到线索才去检索」。每轮它会自己拼一张小卡递给模型：我是谁、上次做到哪、今天写的日记、仍然成立的关于主人的事实、最近几轮、以及「和这次有关、你可能想起来」的几条。要深挖，另有一个工具按需回捞，读的是原文。

@@ -113,7 +113,7 @@ const ctx = {
   },
   effect,
 }
-apply(ctx, { memoryPath: dir, preferencePath: join(dir, 'PREFERENCE.md') })
+apply(ctx, { memoryCardEnabled: true, memoryPath: dir, preferencePath: join(dir, 'PREFERENCE.md') })
 
 const now = Date.now()
 {

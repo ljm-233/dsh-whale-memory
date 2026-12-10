@@ -266,7 +266,7 @@ check('没有 agent 也能出卡', typeof noAgent === 'string' && noAgent.includ
     id: 1234567,
     u: '插件的注入点换成 context 之后，pre-step 那条路被砍掉了',
     a: '嗯，深度联想也一起没了',
-    t: Date.parse('2026-10-31T17:24:00+08:00'),
+    t: new Date(2026, 9, 31, 17, 24).getTime(),
     w: 4.24,
   }
   const line = cardLine(row, { keyword: '注入点', score: 4.24 })

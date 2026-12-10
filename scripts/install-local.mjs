@@ -20,7 +20,7 @@
  *        # 只渲染 unit 模板到给定目录，不装包、不碰 systemd（测试用）
  */
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -100,51 +100,79 @@ if (!existsSync(join(profile, 'package.json'))) {
   process.exit(1)
 }
 
-const nodeModules = join(profile, 'node_modules')
-mkdirSync(nodeModules, { recursive: true })
-
-for (const pkg of packages) {
-  const target = join(nodeModules, pkg.name)
-  rmSync(target, { recursive: true, force: true })
-  mkdirSync(target, { recursive: true })
-  for (const entry of ['lib', 'client.js', 'cordis.patch.yml', 'package.json', 'README.md']) {
-    const source = join(pkg.dir, entry)
-    if (existsSync(source)) cpSync(source, join(target, entry), { recursive: true })
-  }
-  console.log(`装入 ${pkg.name}`)
-}
-
-// bundles 名单：缺谁补谁，位置放在 dsh-proactive-message 前后
+// Validate before touching installed packages. Keep stage/rollback on the same filesystem.
 const manifestPath = join(profile, 'package.json')
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-const bundles = manifest.dsh?.profile?.bundles
+const bundles = manifest?.dsh?.profile?.bundles
 if (!Array.isArray(bundles)) {
   console.error('package.json 里没有 dsh.profile.bundles，先确认这是 DSH profile')
   process.exit(1)
 }
-for (const pkg of packages) {
-  if (!bundles.includes(pkg.name)) {
-    bundles.push(pkg.name)
-    console.log(`补进 bundles：${pkg.name}`)
-  }
-}
-manifest.dsh.profile.bundles = bundles
-writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+for (const pkg of packages) if (!bundles.includes(pkg.name)) bundles.push(pkg.name)
 
-// 同步完立刻自证：副本是不是刚复制的这一份。不一致就说清楚哪个文件、谁新谁旧。
-const report = verifyInstall(profile)
-if (!report.ok) {
-  console.error('\n同步后校验不通过：')
-  for (const pkg of report.packages) {
-    for (const d of pkg.diffs) {
-      console.error(`  ${pkg.name}/${d.file}  ${d.kind === 'missing' ? '缺' : '旧'}：${d.detail}`)
+const lock = join(profile, '.whale-install.lock')
+try { mkdirSync(lock) } catch (error) {
+  if (error.code === 'EEXIST') console.error('该 profile 已有鲸鱼插件安装任务；确认没有任务运行后再处理安装锁。')
+  throw error
+}
+let stage
+try { stage = mkdtempSync(join(profile, '.whale-stage-')) } catch (error) {
+  rmSync(lock, { recursive: true })
+  throw error
+}
+const stageModules = join(stage, 'node_modules')
+const nodeModules = join(profile, 'node_modules')
+const swaps = []
+let keepRecovery = false
+try {
+  writeFileSync(join(stage, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
+  for (const pkg of packages) {
+    const target = join(stageModules, pkg.name)
+    mkdirSync(target, { recursive: true })
+    for (const entry of ['lib', 'client.js', 'cordis.patch.yml', 'package.json', 'README.md']) {
+      const source = join(pkg.dir, entry)
+      if (existsSync(source)) cpSync(source, join(target, entry), { recursive: true })
     }
   }
-  console.error('副本和仓库不是同一份，别当它已经生效。')
-  process.exit(1)
+  const staged = verifyInstall(stage)
+  if (!staged.ok || staged.skipped) throw new Error('临时副本校验失败，当前安装未改动')
+  mkdirSync(nodeModules, { recursive: true })
+  for (const { name } of packages) {
+    const target = join(nodeModules, name)
+    const old = join(stage, `old-${name}`)
+    let hadOld = false
+    try { renameSync(target, old); hadOld = true } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    const swap = { target, old, hadOld, replaced: false }
+    swaps.push(swap)
+    renameSync(join(stageModules, name), target)
+    swap.replaced = true
+  }
+  const report = verifyInstall(profile)
+  if (!report.ok || report.skipped) throw new Error('安装副本校验失败')
+  renameSync(join(stage, 'package.json'), manifestPath)
+  const total = report.packages.reduce((n, p) => n + p.files, 0)
+  console.log(`校验通过：${report.packages.length} 个包 / ${total} 个文件与仓库一致`)
+} catch (error) {
+  for (const { target, old, hadOld, replaced } of swaps.reverse()) {
+    try {
+      if (replaced) rmSync(target, { recursive: true, force: true })
+      if (hadOld) renameSync(old, target)
+    } catch (rollbackError) {
+      keepRecovery = true
+      console.error(`回滚失败：${target}：${rollbackError.message}`)
+    }
+  }
+  if (keepRecovery) console.error(`已保留恢复副本：${stage}`)
+  throw error
+} finally {
+  try {
+    if (!keepRecovery) rmSync(stage, { recursive: true, force: true })
+  } finally {
+    rmSync(lock, { recursive: true })
+  }
 }
-const total = report.packages.reduce((n, p) => n + p.files, 0)
-console.log(`校验通过：${report.packages.length} 个包 / ${total} 个文件与仓库一致`)
 
 // 可选：第二层自动落盘的 systemd 单元（不给 --with-group-dump 就一个字都不动）
 if (flag('with-group-dump')) {

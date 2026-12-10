@@ -196,6 +196,7 @@ window.__ModuleLoader__.load({
         hint: '每轮开头塞多少进上下文。',
         long: '超预算时先砍联想再砍热区。空间换一格，写进去和想起来的都只看那一格。最后两项是闸门：一天最多真注入几次、联想太散就不换卡（拦下时沿用上一次的卡，不会把记忆抹掉）。',
         fields: [
+          { tier: 'core', path: ['memoryCardEnabled'], label: '自动附带动态记忆卡', kind: 'bool', desc: '关闭仍保留文件导航和按需召回；不影响记忆写入' },
           { tier: 'core', path: ['budgetChars'], label: '注入字符上限（字）', kind: 'int', min: 50, max: 50000, desc: '整张记忆卡的硬预算',
             long: '整张记忆卡的硬预算，超了先砍联想再砍热区。' },
           { tier: 'core', path: ['space'], label: '当前空间', kind: 'string', desc: '读写都只看这一格',
@@ -1055,9 +1056,9 @@ window.__ModuleLoader__.load({
           hint: hasCount ? `热 ${hot ?? 0} · 冷 ${cold ?? 0}` : '',
         },
         {
-          label: '今日注入',
+          label: '今日记忆计数',
           value: rec === null ? DASH : `${today}${capText}`,
-          hint: rec === null ? '' : (skip !== '' ? `上次跳过：${skip}` : (today > 0 ? '今天带过记忆' : '今天还没真注入')),
+          hint: rec === null ? '' : (skip !== '' ? `上次未计数：${skip}` : (today > 0 ? '今天有计数' : '今天尚未计数')),
         },
         {
           label: '情绪',
@@ -2515,7 +2516,7 @@ window.__ModuleLoader__.load({
           previewLine('这一轮', `卡 ${injectToday}${capText || ' 次'}${injectRec.lastChars ? ` · ${injectRec.lastChars} 字` : ''}`
             + ` · 召回 ≤${pick(snaps.memory.value, ['recallMax']) ?? DASH} 条（${memoryStatus.axes?.scene ?? DASH} 场景）`
             + (taskOpen ? ` · 手上 ${taskOpen} 条` : '')
-            + (lastSkip === '' ? '' : ` · 上次拦下：${lastSkip}`)),
+            + (lastSkip === '' ? '' : ` · 上次未计数：${lastSkip}`)),
           previewLine('身上', `热区 ${memoryStatus.hot ?? 0} · 事实 ${memoryStatus.facts ?? 0} · 场景 ${memoryStatus.scenes ?? 0} · 日记 ${memoryStatus.diary ?? 0}`
             + ` · 情绪 ${moodRec ? `${Math.round(Number(moodRec.mood))}` : DASH}`),
           )
