@@ -23,6 +23,15 @@ const toolInput = {
   command: 'cat db/HANDOVER.md notes/VOICE.md INDEX.md; git -C body/native3 rev-parse --show-toplevel; git -C body/native3 ls-files --error-unmatch -- example.cpp',
 }
 const hasBash = (body) => body.tools?.some((t) => t.name === 'bash')
+const bytes = (v) => Buffer.byteLength(JSON.stringify(v ?? null),'utf8')
+const logWireSizes = (scenario, payloads) => {
+  const first = payloads[0]
+  console.log('MOCK_WIRE_BYTES ' + JSON.stringify({
+    scenario, requests: payloads.length, firstSystem: bytes(first.system),
+    firstMessages: bytes(first.messages), firstTools: bytes(first.tools),
+    total: payloads.reduce((n,p) => n + bytes(p), 0),
+  }))
+}
 const server = createServer(async (req, res) => {
   try {
     if (req.method !== 'POST' || req.url?.split('?')[0] !== '/v1/messages') {
@@ -43,7 +52,10 @@ const server = createServer(async (req, res) => {
     const toolDone = Array.isArray(last) && last.some((x) => x.type === 'tool_result')
     const resume = body.tools?.some((t) => t.name === 'memory_recall') && JSON.stringify(last).includes('HANDOVER_CHECK_CI')
     const portrait = body.tools?.some((t) => t.name === 'memory_recall') && JSON.stringify(last).includes('PROFILE_CHECK_CI')
-    const tool = (project || recall || resume || portrait) && !toolDone
+    const latest = JSON.stringify(last)
+    const tool = !latest.includes('CASUAL_CHECK_CI') && (resume || portrait ||
+      (project && latest.includes('PROJECT_CHECK_CI')) ||
+      (recall && latest.includes('RECALL_CHECK_CI'))) && !toolDone
     const done = toolDone && required.every((x) => JSON.stringify(last).includes(x))
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const emit = (type, fields = {}) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
@@ -151,6 +163,7 @@ try {
     const db=new DatabaseSync(dbPath,{readOnly:true})
     try { assert.ok(db.prepare('SELECT 1 FROM entries WHERE u=?').get(prompt),name+' must write to its own profile database') }
     finally { db.close() }
+    logWireSizes(name,requests)
     console.log('OK '+name+': provider payload, tool results and per-profile storage')
   }
   const memoryDir=join(dshHome,'profiles','test-friend','whale-memory')
@@ -209,6 +222,21 @@ try {
   assert.doesNotMatch(JSON.stringify(portraitWires[0]),/DERIVED_DESK_FIXTURE/)
   assert.match(JSON.stringify(portraitWires.at(-1).messages.at(-1)),/DERIVED_DESK_FIXTURE/)
   console.log('OK profile: absent from ordinary payload, available only by explicit recall')
+
+  const casualStart = requestLog.length
+  const casual = await invoke(['--profile','test-friend','--session-id',ownerSession,'--json','--permission-mode','read-only','--approval-policy','never','CASUAL_CHECK_CI'])
+  const casualEvents = casual.split('\n').filter((row)=>row.startsWith('{')).map((row)=>JSON.parse(row))
+  assert.ok(!casualEvents.some(e=>e.type==='tool_call'),'mock should not emit a tool request for the casual fixture')
+  const casualWires = requestLog.slice(casualStart).filter(hasBash)
+  assert.equal(casualWires.length,1)
+  const wire = casualWires[0]
+  const privateMarkers = /DERIVED_DESK_FIXTURE|OWNER_HANDOVER_FIXTURE_NEVER_LEAK/
+  assert.doesNotMatch(JSON.stringify(wire.system ?? ''),privateMarkers,'private recall must not become a permanent system section')
+  assert.doesNotMatch(JSON.stringify(wire.messages.at(-1)),privateMarkers,'no reattachment to latest user message')
+  // The older tool result may still be in DSH's conversation history. Never
+  // interpret this regression as redaction of copies already sent.
+  logWireSizes('approved-casual-after-recall',casualWires)
+  console.log('OK ordinary chat after private recall: no repeated tool call or attachment')
 
 } finally {
   server.closeAllConnections()
