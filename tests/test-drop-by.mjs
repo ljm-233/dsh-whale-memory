@@ -23,7 +23,7 @@ import {
 import { emptyState, loadState, saveState, stateFileFor } from '../lib/domain/drop-by-state.mjs'
 import { buildFrame } from '../lib/domain/drop-by.mjs'
 
-const cfg = normalizeConfig({ quietFrom: 0, quietTo: 0 }) // 自测里关掉免打扰，免得按真实钟点飘
+const cfg = normalizeConfig({ enabled: true, quietFrom: 0, quietTo: 0 }) // 自测里关掉免打扰，免得按真实钟点飘
 const T0 = Date.UTC(2026, 10, 8, 4, 0, 0)                 // 固定一个时刻，别用 Date.now() 漂
 
 let pass = 0
@@ -127,7 +127,7 @@ console.log('b) 闲置判定')
     assert.equal(d.wake, false)
   })
   ok('免打扰时段挡住闲置唤醒（2–8 点）', () => {
-    const quiet = normalizeConfig({ quietFrom: 2, quietTo: 8 })
+    const quiet = normalizeConfig({ enabled: true, quietFrom: 2, quietTo: 8 })
     // 用本地钟点构造，避开时区差异
     const at3am = new Date(2026, 10, 8, 3, 0, 0).getTime()
     const atNoon = new Date(2026, 10, 8, 12, 0, 0).getTime()

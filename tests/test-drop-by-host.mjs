@@ -27,7 +27,7 @@ const stateFile = join(dir, 'wake', 'state.json')
 console.log(`stateFile=${stateFile}`)
 
 let pass = 0
-const ok = (label, fn) => { fn(); pass += 1; console.log(`  ✓ ${label}`) }
+const ok = async (label, fn) => { await fn(); pass += 1; console.log(`  ✓ ${label}`) }
 
 // ── 假 ctx ────────────────────────────────────────────────────────────────
 const intervals = []
@@ -61,7 +61,7 @@ const agent = {
 // ── 起 ────────────────────────────────────────────────────────────────────
 const { handleSessionEvent: fire } = registerDropBy(fakeCtx, {
   config: {
-    wakeEnabled: true, wakeIntervalMinutes: 20, wakeIdleMinutes: 45, wakeMinGapMinutes: 45,
+    wakeEnabled: true, wakeSessionId: 'sess-1', wakeIntervalMinutes: 20, wakeIdleMinutes: 45, wakeMinGapMinutes: 45,
     wakeMaxPerHour: 6, wakeQuietFrom: 0, wakeQuietTo: 0, wakePromptHint: false,
   },
   stateFile,
@@ -70,16 +70,16 @@ const { handleSessionEvent: fire } = registerDropBy(fakeCtx, {
 
 const tick = intervals[0]?.cb
 
-ok('用 timer 服务起定时，默认 20 分钟', () => {
+await ok('用 timer 服务起定时，默认 20 分钟', () => {
   assert.equal(intervals.length, 1)
   assert.equal(intervals[0].ms, 20 * 60_000)
 })
 
-ok('返回了 handleSessionEvent（不再自己 ctx.on）', () => assert.equal(typeof fire, 'function'))
+await ok('返回了 handleSessionEvent（不再自己 ctx.on）', () => assert.equal(typeof fire, 'function'))
 
 // ── 工具 ──────────────────────────────────────────────────────────────────
 const tool = registered.find((t) => t.name === 'drop_by_at')
-ok('注册了 drop_by_at', () => {
+await ok('注册了 drop_by_at', () => {
   assert.ok(tool, '没注册上')
   // 2026-11-08：parameters 改成 schemastery 属性表（外层 type:'object' 会让 defineTool 抛
   // 「parameters.type must be a value schema object」），所以这里直接查有没有 minutes 这个键。
@@ -92,7 +92,7 @@ const out = await tool.execute({ minutes: 5, why: '过五分钟再问一句' }, 
   agent: { id: 'sess-1', session: { id: 'sess-1' } },
 })
 
-ok('execute 返回「5 分钟后」并写进 state.json', () => {
+await ok('execute 返回「5 分钟后」并写进 state.json', () => {
   const at = Date.parse(out.at)
   assert.ok(Math.abs(at - (before + 5 * 60_000)) < 5_000, `到点时间偏了：${out.at}`)
   const raw = JSON.parse(readFileSync(stateFile, 'utf8'))
@@ -102,7 +102,7 @@ ok('execute 返回「5 分钟后」并写进 state.json', () => {
   assert.match(out.atLocal, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
 })
 
-ok('minutes 越界直接报错（3 / 300）', async () => {
+await ok('minutes 越界直接报错（3 / 300）', async () => {
   await assert.rejects(() => tool.execute({ minutes: 3, why: '' }, { agent: { session: { id: 'sess-1' } } }), /5–240/)
   await assert.rejects(() => tool.execute({ minutes: 300, why: '' }, { agent: { session: { id: 'sess-1' } } }), /5–240/)
 })
@@ -113,11 +113,17 @@ ok('minutes 越界直接报错（3 / 300）', async () => {
 const realNow = Date.now
 let clock = realNow()
 Date.now = () => clock
-clock += 120 * 60_000
+await ok('other rooms cannot cancel or set the bound appointment', async () => {
+  fire({ id: 'sess-2' }, { type: 'user/message', data: { source: { kind: 'user' } } })
+  assert.equal(JSON.parse(readFileSync(stateFile,'utf8')).nextWhy, '过五分钟再问一句')
+  await assert.rejects(() => tool.execute({ minutes: 5, why: 'other' }, { agent: { session: { id: 'sess-2' } } }), /明确绑定/)
+})
+clock = Date.parse(out.at)
+const boundConfig = { wakeEnabled: true, wakeSessionId: 'sess-1', wakeQuietFrom: 0, wakeQuietTo: 0 }
 
 tick()
 
-ok('闲置够久 → followup 叫醒，载荷是 user 消息 + source.kind=drop-by', () => {
+await ok('预约到点 → followup 叫醒，载荷是 user 消息 + source.kind=drop-by', () => {
   assert.equal(followed.length, 1)
   const msg = followed[0]
   assert.equal(msg.role, 'user')
@@ -128,14 +134,14 @@ ok('闲置够久 → followup 叫醒，载荷是 user 消息 + source.kind=drop-
   assert.ok(typeof msg.id === 'string' && msg.id.length > 10)
 })
 
-ok('叫醒后 lastFiredAt / idle 线都写回了文件', () => {
+await ok('叫醒后 lastFiredAt / idle 线都写回了文件', () => {
   const raw = JSON.parse(readFileSync(stateFile, 'utf8'))
   assert.ok(raw.lastFiredAt > 0)
   assert.equal(raw.visits, 1)
   assert.equal(raw.fireLog.length, 1)
 })
 
-ok('同一分钟内再 tick 一次不会重复叫醒', () => {
+await ok('同一分钟内再 tick 一次不会重复叫醒', () => {
   tick()
   assert.equal(followed.length, 1)
 })
@@ -146,13 +152,13 @@ fire({ id: 'sess-1' }, {
   data: { content: [{ type: 'text', text: '在吗' }], source: { kind: 'user' } },
 })
 
-ok('别人说话：otherAt 更新、sessionId 记住', () => {
+await ok('别人说话：otherAt 更新、sessionId 记住', () => {
   const raw = JSON.parse(readFileSync(stateFile, 'utf8'))
   assert.ok(Date.now() - raw.otherAt < 5_000)
   assert.equal(raw.sessionId, 'sess-1')
 })
 
-ok('自己发的（source.kind=drop-by）不算「别人说话」', () => {
+await ok('自己发的（source.kind=drop-by）不算「别人说话」', () => {
   const rawBefore = JSON.parse(readFileSync(stateFile, 'utf8'))
   const stamp = rawBefore.otherAt
   fire({ id: 'sess-1' }, {
@@ -163,7 +169,7 @@ ok('自己发的（source.kind=drop-by）不算「别人说话」', () => {
   assert.equal(rawAfter.otherAt, stamp)
 })
 
-ok('工具结果（tool/result）也不动状态', () => {
+await ok('工具结果（tool/result）也不动状态', () => {
   const rawBefore = JSON.parse(readFileSync(stateFile, 'utf8'))
   fire({ id: 'sess-1' }, { type: 'tool/result', data: { name: 'bash' } })
   const rawAfter = JSON.parse(readFileSync(stateFile, 'utf8'))
@@ -171,30 +177,39 @@ ok('工具结果（tool/result）也不动状态', () => {
   assert.equal(rawAfter.selfAt, rawBefore.selfAt)
 })
 
-ok('安静不足 45 分钟 → 不叫醒', () => {
+await ok('安静不足 45 分钟 → 不叫醒', () => {
   const n = followed.length
   tick()
   assert.equal(followed.length, n)
 })
 
-// ── 没有 defineTool 时整块不注册（跟本插件其它工具同一道闸）─────────────────
-{
-  const bare = []
-  const ctx2 = {
-    inject(services, cb) {
-      const scope = {}
-      for (const key of services) if (key === 'tools') scope.tools = { register: (t) => bare.push(t) }
-      cb(scope)
-    },
-    logger() { return { info: () => {} } },
-  }
-  const r = registerDropBy(ctx2, { config: { wakePromptHint: false }, stateFile: join(dir, 'x.json') })
-  ok('没有 dsh-tools：drop_by_at 用裸对象注册，handleSessionEvent 照旧给', () => {
-    assert.ok(bare.length >= 1, 'defineTool 拿不到时退回恒等包装，工具仍然注册')
-    assert.equal(bare[0]?.name, 'drop_by_at')
-    assert.equal(typeof r.handleSessionEvent, 'function')
-  })
-}
+await ok('fresh profiles register neither timer nor tool', () => {
+  const sections = []
+  const count = intervals.length
+  const ctx = { inject(names, cb) { sections.push(names); fakeCtx.inject(names, cb) } }
+  registerDropBy(ctx, { config: {}, stateFile: join(dir, 'new.json') })
+  registerDropBy(ctx, { config: { wakeEnabled: true, sessionId: 'sess-1' }, stateFile: join(dir, 'old.json') })
+  assert.deepEqual(sections, [])
+  assert.equal(intervals.length, count)
+})
+
+await ok('restart does not repeat an already attempted appointment', () => {
+  registerDropBy(fakeCtx, { config: boundConfig, stateFile })
+  intervals.at(-1).cb()
+  assert.equal(followed.length, 1)
+})
+
+await ok('restart drops an expired appointment, without turning it into an idle wake', async () => {
+  const separate = join(dir, 'expiry.json')
+  registerDropBy(fakeCtx, { config: boundConfig, stateFile: separate })
+  const later = await registered.at(-1).execute({ minutes: 5, why: 'expired' }, { agent: { session: { id: 'sess-1' } } })
+  clock = Date.parse(later.at) + 21 * 60_000
+  registerDropBy(fakeCtx, { config: boundConfig, stateFile: separate })
+  intervals.at(-1).cb()
+  assert.equal(followed.length, 1)
+  assert.equal(JSON.parse(readFileSync(separate,'utf8')).nextAt,0)
+})
+Date.now = realNow
 
 rmSync(dir, { recursive: true, force: true })
 console.log(`\n冒烟通过：${pass} 项`)

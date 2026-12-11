@@ -143,6 +143,7 @@ try {
       const wire=JSON.stringify(payload)
       assert.match(wire,/工作文件导航/,name)
       assert.doesNotMatch(wire,/LEGACY_PROFILE_MUST_NOT_APPEAR|PRIVATE_PROFILE_FIXTURE_NEVER_INJECT|OWNER_HANDOVER_FIXTURE_NEVER_LEAK|米鱼|Miyu/,name)
+      assert.ok(!payload.tools?.some((t) => t.name === 'drop_by_at'),'fresh profile must not advertise a wake tool')
       assert.equal(wire.includes('SYNTHETIC_CARD_ONLY_'),card && project,name+' dynamic card visibility')
       if (!project) assert.match(wire,/未配置工作区资料/,name)
     }
