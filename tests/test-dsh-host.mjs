@@ -1,12 +1,13 @@
 /** Real DSH headless process, loopback-only mock, disposable profiles and SQLite. */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { openMemory } from '../lib/core/schema.mjs'
+import { createBackup } from '../lib/core/backup.mjs'
 import { makeLongSessionFixture } from './make-long-session-fixture.mjs'
 
 const dsh = process.env.WHALE_DSH_BIN
@@ -158,8 +159,14 @@ try {
     logWireSizes(name,requests)
     console.log('OK '+name+': provider payload, tool results and per-profile storage')
   }
-  const memoryDir=join(dshHome,'profiles','test-friend','whale-memory')
-  const db=openMemory({memoryDir,dbPath:join(memoryDir,'memory.db'),config:{},space:()=> 'default'})
+  // Seed a separate synthetic source; never overwrite a profile's existing DB.
+  const sourceDir=join(root,'source-memory')
+  const db=openMemory({memoryDir:sourceDir,dbPath:join(sourceDir,'memory.db'),config:{},space:()=> 'default'})
+  const backupSettings = {
+    memoryDir: sourceDir, config: { backup: { keep: 1 } },
+    cfgVal: (value,fallback) => value ?? fallback, bumpStat() {}, dayKeyOf: () => '2099-02-03',
+  }
+  let backupPath
   try {
     db.prepare('INSERT OR REPLACE INTO meta(k,v) VALUES (?,?)').run('desk','DERIVED_DESK_FIXTURE ' + '字'.repeat(900))
     const entry=db.prepare('INSERT INTO entries(u,a,t,w,space) VALUES (?,?,?,?,?)')
@@ -168,7 +175,23 @@ try {
       entry.run('SCOPED_EVIDENCE '+i+' 人工测试内容'.repeat(25),'测试回复'.repeat(38),Date.now()-i,3,'default')
       fact.run('DO_NOT_ATTACH_UNREQUESTED_FACT '+i+' 人工测试'.repeat(25),'default',1)
     }
+    const backup = createBackup({ ...backupSettings, db })
+    const saved = backup.backupNow({ force: true })
+    assert.equal(saved.ok,true)
+    assert.equal(saved.entries,20)
+    backupPath = saved.path
+    const invalid = new DatabaseSync(join(root,'invalid-source.db'))
+    try {
+      invalid.exec('CREATE TABLE unrelated (id INTEGER)')
+      assert.equal(createBackup({ ...backupSettings, db:invalid }).backupNow({ force:true }).reason,'verify-failed')
+      assert.equal(backup.listBackups().length,1)
+    } finally { invalid.close() }
   } finally { db.close() }
+  const restoredDir=join(root,'restored-memory')
+  mkdirSync(restoredDir)
+  copyFileSync(backupPath,join(restoredDir,'memory.db'))
+  const patch=join(dshHome,'profiles','test-friend','cordis.patch.yml')
+  writeFileSync(patch,readFileSync(patch,'utf8')+'    memoryPath: '+JSON.stringify(restoredDir)+'\n')
   const startDenied=requestLog.length
   const deniedOutput=await invoke(['--profile','test-friend','--json','--permission-mode','read-only','--approval-policy','never','RECALL_CHECK_CI unapproved'])
   assert.match(deniedOutput,/Private memory is not enabled for this DSH session/)
@@ -176,7 +199,6 @@ try {
   const deniedWire=requestLog.slice(startDenied).filter(hasBash).at(-1)
   assert.doesNotMatch(JSON.stringify(deniedWire),/人工测试内容|DO_NOT_ATTACH_UNREQUESTED_FACT/,'private entries never reach the unapproved session')
   assert.ok(ownerSession,'host gave the first session an ID')
-  const patch=join(dshHome,'profiles','test-friend','cordis.patch.yml')
   writeFileSync(patch,readFileSync(patch,'utf8')+'    privateContextSessionIds: ['+JSON.stringify(ownerSession)+']\n')
   const start=requestLog.length
   const recallOutput=await invoke(['--profile','test-friend','--session-id',ownerSession,'--json','--permission-mode','read-only','--approval-policy','never','RECALL_CHECK_CI'])
@@ -193,6 +215,7 @@ try {
   assert.match(JSON.stringify(returned),/找到 3 条/, 'compact evidence reaches provider')
   assert.doesNotMatch(JSON.stringify(returned),/DO_NOT_ATTACH_UNREQUESTED_FACT/)
   assert.doesNotMatch(JSON.stringify(returned),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK|DERIVED_DESK_FIXTURE/)
+  console.log('OK backup restore: DSH reads from the surviving validated snapshot in an isolated store')
   console.log('OK recall: 3 matching cards at the provider boundary; tool result '+response.result.length+' UTF-16 code units')
 
   const deniedHandoverStart=requestLog.length
