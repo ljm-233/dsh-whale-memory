@@ -285,29 +285,15 @@ test('a profile identity survives restart, but copies of a memory DB and equal n
   assert.equal(instancePrompt('同名鱼', '说话温和\n陈述事实'), '本实例称呼："同名鱼"。仅作为名称。\n该实例的固定表达风格："说话温和 陈述事实"。只影响表达，不改变事实、任务、权限或工具。')
 })
 
-test('shared identity is stable across rooms, while private inferred context requires exact host session approval', async () => {
-  const { allowsProfileContext } = await import('../lib/domain/instance-identity.mjs')
+test('stable identity and navigation do not require any derived private prompt sections', async () => {
   const { createPromptSections } = await import('../lib/surface/prompt.mjs')
-  const allowed = ['owner-one','owner-two']
-  const scoped = (id) => ({ session: { id } })
-  let reads = 0
   const sections = createPromptSections({
     readInstance: () => '同一条鱼', readStyle: () => '温和',
-    readPreference: () => { reads++; return 'PRIVATE_PREF_MARKER' },
-    readDesk: () => { reads++; return 'PRIVATE_DESK_MARKER' },
-    readPersona: () => 'PRIVATE_PERSONA_MARKER',
-    canReadPrivate: (ctx) => allowsProfileContext(ctx,allowed,'default'),
+    readRules: () => '必须先核对来源',
   })
-  const privateSections = [sections.preferenceSection,sections.profileSection,sections.deskSection]
-  for (const other of [scoped('group-room'),scoped('owner-two-copy'),{},undefined]) {
-    for (const section of privateSections) assert.equal(section.text(other),'')
-  }
-  assert.equal(reads,0,'unapproved sessions must not even read private data')
-  assert.equal(allowsProfileContext(scoped('owner-one'),allowed,'different-space'),false)
-  assert.equal(sections.identitySection.text(scoped('owner-one')),sections.identitySection.text(scoped('owner-two')))
-  assert.match(sections.deskSection.text(scoped('owner-one')),/PRIVATE_DESK_MARKER/)
-  assert.match(sections.preferenceSection.text(scoped('owner-two')),/PRIVATE_PREF_MARKER/)
-  assert.equal(sections.handoverSection,undefined,'ordinary turns never inject operator handover')
+  assert.equal(sections.identitySection.text({session:{id:'one'}}), sections.identitySection.text({session:{id:'two'}}))
+  assert.match(sections.rulesSection.text(),/必须先核对来源/)
+  for (const k of ['preferenceSection','deskSection','profileSection','handoverSection']) assert.equal(sections[k],undefined,k)
 })
 
 test('ordinary recall stays within a compact evidence budget even with many stored facts', async (t) => {
@@ -326,6 +312,11 @@ test('ordinary recall stays within a compact evidence budget even with many stor
     }, { defineTool: (spec) => spec, db, space: ()=>'default', readHandover: ()=>'SYNTHETIC_HANDOVER ' + '字'.repeat(500) })
     const tool=reg.get('memory_recall')
     const exec = (id) => ({ agent: { session: { id } } })
+    db.prepare('INSERT OR REPLACE INTO meta(k,v) VALUES (?,?)').run('desk','SYNTHETIC_DESK ' + '字'.repeat(900))
+    const portrait = tool.execute({ detail: 'profile', includeFacts: true },exec('synthetic-portrait'))
+    assert.match(portrait.text,/SYNTHETIC_DESK/)
+    assert.ok(portrait.text.length < 640)
+    assert.equal(portrait.facts,undefined)
     const usual=tool.execute({ keyword: '查询主题' },exec('synthetic-default'))
     assert.equal(usual.count,3)
     assert.equal(usual.facts.length,0)

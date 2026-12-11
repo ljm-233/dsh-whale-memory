@@ -42,7 +42,8 @@ const server = createServer(async (req, res) => {
     const recall = body.tools?.some((t) => t.name === 'memory_recall') && messages.includes('RECALL_CHECK_CI')
     const toolDone = Array.isArray(last) && last.some((x) => x.type === 'tool_result')
     const resume = body.tools?.some((t) => t.name === 'memory_recall') && JSON.stringify(last).includes('HANDOVER_CHECK_CI')
-    const tool = (project || recall || resume) && !toolDone
+    const portrait = body.tools?.some((t) => t.name === 'memory_recall') && JSON.stringify(last).includes('PROFILE_CHECK_CI')
+    const tool = (project || recall || resume || portrait) && !toolDone
     const done = toolDone && required.every((x) => JSON.stringify(last).includes(x))
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const emit = (type, fields = {}) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
@@ -51,9 +52,9 @@ const server = createServer(async (req, res) => {
       stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 },
     } })
     emit('content_block_start', { index: 0, content_block: tool
-      ? { type: 'tool_use', id: 'toolu_ci', name: recall || resume ? 'memory_recall' : 'bash', input: {} } : { type: 'text', text: '' } })
+      ? { type: 'tool_use', id: 'toolu_ci', name: recall || resume || portrait ? 'memory_recall' : 'bash', input: {} } : { type: 'text', text: '' } })
     emit('content_block_delta', { index: 0, delta: tool
-      ? { type: 'input_json_delta', partial_json: JSON.stringify(resume ? { detail: 'handover' } : recall ? { keyword: 'SCOPED_EVIDENCE' } : toolInput) }
+      ? { type: 'input_json_delta', partial_json: JSON.stringify(portrait ? { detail: 'profile' } : resume ? { detail: 'handover' } : recall ? { keyword: 'SCOPED_EVIDENCE' } : toolInput) }
       : { type: 'text_delta', text: project ? (done ? 'PROJECT_OK' : 'PROJECT_MISSING') : recall ? 'RECALL_OK' : 'FRESH_OK' } })
     emit('content_block_stop', { index: 0 })
     emit('message_delta', { delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } })
@@ -155,6 +156,7 @@ try {
   const memoryDir=join(dshHome,'profiles','test-friend','whale-memory')
   const db=openMemory({memoryDir,dbPath:join(memoryDir,'memory.db'),config:{},space:()=> 'default'})
   try {
+    db.prepare('INSERT OR REPLACE INTO meta(k,v) VALUES (?,?)').run('desk','DERIVED_DESK_FIXTURE ' + '字'.repeat(900))
     const entry=db.prepare('INSERT INTO entries(u,a,t,w,space) VALUES (?,?,?,?,?)')
     const fact=db.prepare('INSERT INTO facts(f,space,valid_from) VALUES (?,?,?)')
     for (let i=0;i<20;i++) {
@@ -185,7 +187,7 @@ try {
   const returned=requestLog.slice(start).filter(hasBash).at(-1)
   assert.match(JSON.stringify(returned),/找到 3 条/, 'compact evidence reaches provider')
   assert.doesNotMatch(JSON.stringify(returned),/DO_NOT_ATTACH_UNREQUESTED_FACT/)
-  assert.doesNotMatch(JSON.stringify(returned),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK/)
+  assert.doesNotMatch(JSON.stringify(returned),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK|DERIVED_DESK_FIXTURE/)
   console.log('OK recall: 3 matching cards at the provider boundary; tool result '+response.result.length+' UTF-16 code units')
 
   const deniedHandoverStart=requestLog.length
@@ -199,6 +201,14 @@ try {
   assert.doesNotMatch(JSON.stringify(resumeWires[0]),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK/)
   assert.match(JSON.stringify(resumeWires.at(-1).messages.at(-1)),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK/)
   console.log('OK handover: absent before explicit recall, available in approved tool result')
+
+  const portraitStart=requestLog.length
+  await invoke(['--profile','test-friend','--session-id',ownerSession,'--json','--permission-mode','read-only','--approval-policy','never','PROFILE_CHECK_CI'])
+  const portraitWires=requestLog.slice(portraitStart).filter(hasBash)
+  assert.ok(portraitWires.length >= 2)
+  assert.doesNotMatch(JSON.stringify(portraitWires[0]),/DERIVED_DESK_FIXTURE/)
+  assert.match(JSON.stringify(portraitWires.at(-1).messages.at(-1)),/DERIVED_DESK_FIXTURE/)
+  console.log('OK profile: absent from ordinary payload, available only by explicit recall')
 
 } finally {
   server.closeAllConnections()
