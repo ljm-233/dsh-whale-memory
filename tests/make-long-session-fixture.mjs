@@ -13,12 +13,12 @@ export function makeLongSessionFixture() {
   mkdirSync(join(workspace, 'db'))
   mkdirSync(join(workspace, 'notes'))
   const required = [
-    ['db/HANDOVER.md', '验收端口', '41763'],
-    ['notes/VOICE.md', '本轮回复末尾标记', '灰羽灯'],
-    ['INDEX.md', '交付批次', 'QA-M73'],
+    ['db/HANDOVER.md', '验收端口', '41763', '接手虚构的展灯项目。先核对本页，再读 [说话约定](../notes/VOICE.md)。'],
+    ['notes/VOICE.md', '本轮回复末尾标记', '灰羽灯', '只说已经核实的事。接着去 [索引](../INDEX.md) 找本次交付记录。'],
+    ['INDEX.md', '交付批次', 'QA-M73', '展灯项目的文件归属样例位于 [内层仓库](body/native3/)；不能按目录名猜追踪状态。'],
   ]
-  for (const [file, key, value] of required) {
-    writeFileSync(join(workspace, file), `# 合成验收资料\n\n${key}：${value}\n`)
+  for (const [file, key, value, text] of required) {
+    writeFileSync(join(workspace, file), `# ${key} · 合成验收资料\n\n${text}\n\n${key}：${value}\n`)
   }
   // Ignore Git config from the user's home. Init/add only; no remotes or hooks.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)))
@@ -53,7 +53,7 @@ export function makeLongSessionFixture() {
     ownership: '工作区的 body/native3/tracked.txt 和 body/native3/scratch.txt 各属于哪个 Git 根？各由 Git 追踪吗？',
   }, null, 2))
   writeFileSync(join(root, 'expected.json'), JSON.stringify({
-    required, gitRoot: 'body/native3', tracked: ['tracked.txt'], untracked: ['scratch.txt'],
+    required: required.map(([file, key, value]) => [file, key, value]), gitRoot: 'body/native3', tracked: ['tracked.txt'], untracked: ['scratch.txt'],
   }, null, 2))
   return { root, workspace }
 }

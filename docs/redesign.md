@@ -64,3 +64,7 @@ node scripts/workspace-inspect.mjs <工作区根> <具体文件或目录>
 被测代理；`expected.json` 留给评分方，不暴露给模型。三组用同一份
 `history.json` 分别在独立 profile 中还原；生成脚本不导入 DSH、不请求模型，
 也不把字符数当作 token。用完可删除生成的临时目录。
+
+必读文件按合成的 keep 结构相互链接，真实私有仓库不参与。
+`test:dsh` 的模拟供应商用同一份工作区验证真实 DSH 能读三份文件并查嵌套 Git；
+它不会导入 128 轮历史，也不会验证模型自主选择。

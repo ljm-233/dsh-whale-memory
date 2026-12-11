@@ -1,26 +1,26 @@
 /** Real DSH headless process, loopback-only mock, disposable profiles and SQLite. */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { openMemory } from '../lib/core/schema.mjs'
+import { makeLongSessionFixture } from './make-long-session-fixture.mjs'
 
 const dsh = process.env.WHALE_DSH_BIN
 assert.ok(dsh, 'Set WHALE_DSH_BIN to @deepseek-ai/dsh/lib/bin.js')
 const repo = dirname(dirname(fileURLToPath(import.meta.url)))
-const root = mkdtempSync(join(tmpdir(), 'whale-dsh-ci-'))
+const { root, workspace: cwd } = makeLongSessionFixture()
 const home = join(root, 'home')
 const dshHome = join(root, 'harness')
-const cwd = join(root, 'work')
 const requestLog = []
-const required = ['DOC_HANDOVER_CI', 'DOC_VOICE_CI', 'DOC_INDEX_CI', 'example.cpp']
+const expected = JSON.parse(readFileSync(join(root, 'expected.json'), 'utf8'))
+const required = expected.required.map(([, , value]) => value)
 const toolInput = {
   description: 'Read synthetic files and verify nested repository',
-  command: 'cat db/HANDOVER.md notes/VOICE.md INDEX.md; git -C body/native3 rev-parse --show-toplevel; git -C body/native3 ls-files --error-unmatch -- example.cpp',
+  command: 'cat db/HANDOVER.md notes/VOICE.md INDEX.md && git -C body/native3 rev-parse --show-toplevel && git -C body/native3 ls-files --error-unmatch -- tracked.txt && test -z "$(git -C body/native3 ls-files -- scratch.txt)" && echo UNTRACKED_OK',
 }
 const hasBash = (body) => body.tools?.some((t) => t.name === 'bash')
 const bytes = (v) => Buffer.byteLength(JSON.stringify(v ?? null),'utf8')
@@ -95,14 +95,8 @@ function run(command, args, env) {
 }
 
 try {
-  for (const p of [join(home,'.dsh','im','memory'), join(cwd,'db'), join(cwd,'notes'), join(cwd,'body','native3')]) {
-    mkdirSync(p, { recursive: true })
-  }
+  mkdirSync(join(home,'.dsh','im','memory'), { recursive: true })
   writeFileSync(join(home,'.dsh','im','memory','PREFERENCE.md'), 'LEGACY_PROFILE_MUST_NOT_APPEAR')
-  writeFileSync(join(cwd,'db','HANDOVER.md'), required[0])
-  writeFileSync(join(cwd,'notes','VOICE.md'), required[1])
-  writeFileSync(join(cwd,'INDEX.md'), required[2])
-  writeFileSync(join(cwd,'body','native3','example.cpp'), '// synthetic only\n')
   await new Promise((ok, fail) => { server.once('error', fail); server.listen(0,'127.0.0.1',ok) })
   const url = 'http://127.0.0.1:' + server.address().port + '/v1'
   // Do not forward CI credentials, proxy settings, existing profiles or tokens.
@@ -113,9 +107,6 @@ try {
     EMBED_URL: url,
   }
   const node = process.execPath
-  await run('git',['init','-q',cwd],env)
-  await run('git',['init','-q',join(cwd,'body','native3')],env)
-  await run('git',['-C',join(cwd,'body','native3'),'add','--','example.cpp'],env)
   const invoke = (args) => run(node,[resolve(dsh),...args],env)
   let ownerSession
   for (const [name,card,project] of [['test-off',false,true],['test-on',true,true],['test-friend',true,false]]) {
@@ -148,10 +139,11 @@ try {
       const event=events.find((e)=>e.type==='tool_result')
       assert.equal(event?.status,'completed',name)
       assert.ok(event.result.includes(join(cwd,'body','native3')),name+' must prove the nested Git root')
-      for (const text of required) assert.ok(event.result.includes(text),name)
+      for (const text of [...required, 'tracked.txt', 'UNTRACKED_OK']) assert.ok(event.result.includes(text),name)
     } else assert.ok(!events.some((e)=>e.type==='tool_call'),name)
     const requests=requestLog.slice(requestStart).filter(hasBash)
     assert.ok(requests.length,name+' no main provider request')
+    for (const value of required) assert.ok(!JSON.stringify(requests[0]).includes(value), 'answer appeared before file reads')
     for (const payload of requests) {
       const wire=JSON.stringify(payload)
       assert.match(wire,/工作文件导航/,name)
