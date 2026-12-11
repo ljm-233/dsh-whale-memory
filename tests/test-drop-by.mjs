@@ -20,7 +20,7 @@ import {
   normalizeConfig, decide, scheduleAppointment, afterFire, clearAppointment,
   nextHourStart, recentFires, inQuietHours, MINUTE_MS,
 } from '../lib/domain/drop-by-decide.mjs'
-import { emptyState, loadState, saveState, stateFileFor } from '../lib/domain/drop-by-state.mjs'
+import { emptyState, loadState, saveState, stateFileFor, HOME_DIR } from '../lib/domain/drop-by-state.mjs'
 import { buildFrame } from '../lib/domain/drop-by.mjs'
 
 const cfg = normalizeConfig({ enabled: true, quietFrom: 0, quietTo: 0 }) // 自测里关掉免打扰，免得按真实钟点飘
@@ -40,7 +40,7 @@ console.log('0) 状态文件跟着记忆库走')
     assert.equal(stateFileFor(dir), join(dir, 'wake', 'state.json'))
   })
   ok('不给记忆库 → 退回并进来之前的老位置（integrations/dsh-drop-by）', () => {
-    assert.match(stateFileFor(''), /integrations\/dsh-drop-by\/state\.json$/)
+    assert.equal(stateFileFor(''), join(HOME_DIR, 'integrations', 'dsh-drop-by', 'state.json'))
   })
   rmSync(dir, { recursive: true, force: true })
 }
