@@ -49,6 +49,19 @@ jobs:
           DSH_PROFILE_DIR: ${{ runner.temp }}/whale-ui
           WHALE_REQUIRE_UI_TEST: "1"
         run: npm test
+      - name: Verify npm package contents
+        run: |
+          npm pack --dry-run --ignore-scripts --json > "$RUNNER_TEMP/whale-pack.json"
+          node --input-type=module - "$RUNNER_TEMP/whale-pack.json" <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          const [pack] = JSON.parse(readFileSync(process.argv[2], 'utf8'))
+          const paths = pack.files.map(({ path }) => path)
+          for (const path of ['lib/index.mjs', 'client.js', 'cordis.patch.yml']) {
+            assert.ok(paths.includes(path), `Missing entry: ${path}`)
+          }
+          assert.deepEqual(paths.filter(path => /\.bak(?:[-.]|$)/i.test(path)), [], 'Source backups must not ship')
+          JS
 
   dsh-host:
     name: DSH host smoke (loopback provider)
