@@ -293,13 +293,12 @@ test('shared identity is stable across rooms, while private inferred context req
   let reads = 0
   const sections = createPromptSections({
     readInstance: () => '同一条鱼', readStyle: () => '温和',
-    readHandover: () => { reads++; return 'SHARED_ONLY_WITH_APPROVED' },
     readPreference: () => { reads++; return 'PRIVATE_PREF_MARKER' },
     readDesk: () => { reads++; return 'PRIVATE_DESK_MARKER' },
     readPersona: () => 'PRIVATE_PERSONA_MARKER',
     canReadPrivate: (ctx) => allowsProfileContext(ctx,allowed,'default'),
   })
-  const privateSections = [sections.preferenceSection,sections.profileSection,sections.deskSection,sections.handoverSection]
+  const privateSections = [sections.preferenceSection,sections.profileSection,sections.deskSection]
   for (const other of [scoped('group-room'),scoped('owner-two-copy'),{},undefined]) {
     for (const section of privateSections) assert.equal(section.text(other),'')
   }
@@ -308,8 +307,7 @@ test('shared identity is stable across rooms, while private inferred context req
   assert.equal(sections.identitySection.text(scoped('owner-one')),sections.identitySection.text(scoped('owner-two')))
   assert.match(sections.deskSection.text(scoped('owner-one')),/PRIVATE_DESK_MARKER/)
   assert.match(sections.preferenceSection.text(scoped('owner-two')),/PRIVATE_PREF_MARKER/)
-  assert.equal(sections.handoverSection.text(scoped('owner-one')),sections.handoverSection.text(scoped('owner-two')))
-  assert.match(sections.handoverSection.text(scoped('owner-two')),/SHARED_ONLY_WITH_APPROVED/)
+  assert.equal(sections.handoverSection,undefined,'ordinary turns never inject operator handover')
 })
 
 test('ordinary recall stays within a compact evidence budget even with many stored facts', async (t) => {
@@ -325,12 +323,19 @@ test('ordinary recall stays within a compact evidence budget even with many stor
     registerTools({
       on: () => {},
       inject: (_,setup) => setup({ effect: (fn) => fn(), tools: { register: (spec) => reg.set(spec.name,spec) } }),
-    }, { defineTool: (spec) => spec, db, space: ()=>'default' })
+    }, { defineTool: (spec) => spec, db, space: ()=>'default', readHandover: ()=>'SYNTHETIC_HANDOVER ' + '字'.repeat(500) })
     const tool=reg.get('memory_recall')
     const exec = (id) => ({ agent: { session: { id } } })
     const usual=tool.execute({ keyword: '查询主题' },exec('synthetic-default'))
     assert.equal(usual.count,3)
     assert.equal(usual.facts.length,0)
+    const handover=tool.execute({ detail: 'handover', includeFacts: true },exec('synthetic-handover'))
+    assert.match(handover.text,/SYNTHETIC_HANDOVER/)
+    assert.ok(handover.text.includes('字'.repeat(300)))
+    assert.ok(!handover.text.includes('字'.repeat(360)))
+    assert.deepEqual(handover.items,[])
+    assert.equal(handover.facts,undefined)
+    assert.equal(tool.output.render({},handover)[0].text,handover.text)
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries WHERE hits>0').get().n,3)
     const rendered=tool.output.render({},usual)[0].text
     assert.ok(rendered.length<500)

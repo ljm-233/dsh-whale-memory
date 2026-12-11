@@ -41,7 +41,8 @@ const server = createServer(async (req, res) => {
     const project = hasBash(body) && messages.includes('PROJECT_CHECK_CI')
     const recall = body.tools?.some((t) => t.name === 'memory_recall') && messages.includes('RECALL_CHECK_CI')
     const toolDone = Array.isArray(last) && last.some((x) => x.type === 'tool_result')
-    const tool = (project || recall) && !toolDone
+    const resume = body.tools?.some((t) => t.name === 'memory_recall') && JSON.stringify(last).includes('HANDOVER_CHECK_CI')
+    const tool = (project || recall || resume) && !toolDone
     const done = toolDone && required.every((x) => JSON.stringify(last).includes(x))
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const emit = (type, fields = {}) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
@@ -50,9 +51,9 @@ const server = createServer(async (req, res) => {
       stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 },
     } })
     emit('content_block_start', { index: 0, content_block: tool
-      ? { type: 'tool_use', id: 'toolu_ci', name: recall ? 'memory_recall' : 'bash', input: {} } : { type: 'text', text: '' } })
+      ? { type: 'tool_use', id: 'toolu_ci', name: recall || resume ? 'memory_recall' : 'bash', input: {} } : { type: 'text', text: '' } })
     emit('content_block_delta', { index: 0, delta: tool
-      ? { type: 'input_json_delta', partial_json: JSON.stringify(recall ? { keyword: 'SCOPED_EVIDENCE' } : toolInput) }
+      ? { type: 'input_json_delta', partial_json: JSON.stringify(resume ? { detail: 'handover' } : recall ? { keyword: 'SCOPED_EVIDENCE' } : toolInput) }
       : { type: 'text_delta', text: project ? (done ? 'PROJECT_OK' : 'PROJECT_MISSING') : recall ? 'RECALL_OK' : 'FRESH_OK' } })
     emit('content_block_stop', { index: 0 })
     emit('message_delta', { delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } })
@@ -183,7 +184,20 @@ try {
   const returned=requestLog.slice(start).filter(hasBash).at(-1)
   assert.match(JSON.stringify(returned),/找到 3 条/, 'compact evidence reaches provider')
   assert.doesNotMatch(JSON.stringify(returned),/DO_NOT_ATTACH_UNREQUESTED_FACT/)
+  assert.doesNotMatch(JSON.stringify(returned),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK/)
   console.log('OK recall: 3 matching cards at the provider boundary; tool result '+response.result.length+' UTF-16 code units')
+
+  const deniedHandoverStart=requestLog.length
+  const deniedHandover=await invoke(['--profile','test-friend','--json','--permission-mode','read-only','--approval-policy','never','HANDOVER_CHECK_CI'])
+  assert.match(deniedHandover,/Private memory is not enabled for this DSH session/)
+  assert.doesNotMatch(JSON.stringify(requestLog.slice(deniedHandoverStart)),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK/)
+  const resumeStart=requestLog.length
+  await invoke(['--profile','test-friend','--session-id',ownerSession,'--json','--permission-mode','read-only','--approval-policy','never','HANDOVER_CHECK_CI'])
+  const resumeWires=requestLog.slice(resumeStart).filter(hasBash)
+  assert.ok(resumeWires.length >= 2)
+  assert.doesNotMatch(JSON.stringify(resumeWires[0]),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK/)
+  assert.match(JSON.stringify(resumeWires.at(-1).messages.at(-1)),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK/)
+  console.log('OK handover: absent before explicit recall, available in approved tool result')
 
 } finally {
   server.closeAllConnections()

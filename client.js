@@ -175,7 +175,7 @@ window.__ModuleLoader__.load({
             long: '可以给自己的实例起名。不会读取或继承另一个实例的身份。' },
           { tier: 'adv', path: ['instanceStyle'], label: '固定表达风格', kind: 'string', desc: '同一实例跨会话保持一致',
             long: '最多 240 字，只填写可以给该 profile 所有会话看到的语气偏好，不放隐私。' },
-          { tier: 'adv', path: ['privateHandover'], label: '私人交接', kind: 'string', desc: '只给明确批准的会话',
+          { tier: 'adv', path: ['privateHandover'], label: '私人交接', kind: 'string', desc: '仅批准会话续接工作时按需读取，不自动注入',
             long: '最长 360 字。用配置文件的 privateContextSessionIds 指定可信的会话 ID；默认无人能读。' },
           { tier: 'adv', path: ['memoryCardAudience'], label: '动态卡可见范围', kind: 'select', desc: '默认仅已批准的会话',
             long: '名单通过配置文件的 privateContextSessionIds 设置。所有会话包含该 profile 的任何群聊，不建议与私聊共用。',
