@@ -505,7 +505,7 @@ window.__ModuleLoader__.load({
      * `act` 是按钮上的短词——左边已经是名字，按钮再写一遍名字只是噪声。
      */
     const ACTIONS = [
-      { tier: 'core', id: 'backup', label: '备份一份', act: '备份', desc: '复制到备份目录（当天的会被覆盖）', confirm: '现在备份一份记忆库？当天已有的备份会被覆盖。' },
+      { tier: 'core', id: 'backup', label: '备份一份', act: '备份', desc: '先校验再存入备份目录，按保留份数轮转', confirm: '现在备份一份记忆库？成功后按保留份数轮转。' },
       { tier: 'adv', id: 'nightly', label: '立刻跑一班', act: '跑', desc: '结账：并日档、清冷区、重蒸桌面页', confirm: '手动跑一班？会把今天新攒的记忆并入日档，并清理冷区里太老又低权重的条目。' },
       { tier: 'adv', id: 'desk', label: '重蒸桌面页', act: '重蒸', desc: '重算它每天最先读到的那一页', confirm: '' },
     ]
