@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -149,6 +149,57 @@ test('installer leaves invalid profiles intact and stages all three packages in 
   assert.equal(companion.status, 0, companion.stderr)
   assert.deepEqual(JSON.parse(readFileSync(packagePath)).dsh.profile.bundles,
     ['unrelated', 'dsh-whale-memory', 'dsh-group-corpus', 'dsh-proactive-message'])
+})
+
+test('an abrupt install stop preserves the old files and blocks a blind retry', (t) => {
+  const root = fixture(t)
+  const manifest = join(root, 'package.json')
+  const names = ['dsh-whale-memory', 'dsh-group-corpus', 'dsh-proactive-message']
+  const original = JSON.stringify({ dsh: { profile: { bundles: ['dsh-whale-memory'] } } })
+  writeFileSync(manifest, original)
+  for (const name of names) {
+    const old = join(root, 'node_modules', name)
+    mkdirSync(old, { recursive: true })
+    writeFileSync(join(old, 'before-install'), name)
+  }
+  const injector = join(root, 'interrupt.mjs')
+  writeFileSync(injector, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+    import { basename } from 'node:path';
+    const rename = fs.renameSync;
+    fs.renameSync = (src, dst) => {
+      rename(src, dst);
+      // Exit after moving an old package but before replacing it or executing finally.
+      if (basename(dst) === 'old-dsh-group-corpus') process.exit(91);
+    };
+    syncBuiltinESMExports();`)
+  const run = (...flags) => spawnSync(process.execPath, [...flags, 'scripts/install-local.mjs', '--profile', root], { encoding: 'utf8' })
+  const interrupted = run('--import', pathToFileURL(injector).href)
+  assert.equal(interrupted.status, 91, interrupted.stderr)
+  const lock = join(root, '.whale-install.lock')
+  const stages = readdirSync(root).filter(name => name.startsWith('.whale-stage-'))
+  assert.equal(stages.length, 1)
+  const stage = join(root, stages[0])
+  assert.ok(existsSync(lock))
+  assert.equal(readFileSync(manifest, 'utf8'), original)
+  assert.equal(existsSync(join(root, 'node_modules', names[1])), false)
+  const retry = run()
+  assert.notEqual(retry.status, 0)
+  assert.match(retry.stderr, /已有鲸鱼插件安装任务/)
+  assert.equal(readFileSync(manifest, 'utf8'), original)
+
+  // Rehearse a manual rollback on the disposable fixture. Keep staging evidence.
+  for (const name of names.slice(0, 2)) {
+    const stagedOld = join(stage, 'old-' + name)
+    assert.equal(readFileSync(join(stagedOld, 'before-install'), 'utf8'), name)
+    const installed = join(root, 'node_modules', name)
+    rmSync(installed, { recursive: true, force: true })
+    cpSync(stagedOld, installed, { recursive: true })
+  }
+  for (const name of names) {
+    assert.equal(readFileSync(join(root, 'node_modules', name, 'before-install'), 'utf8'), name)
+  }
+  assert.equal(readFileSync(manifest, 'utf8'), original)
+  assert.ok(existsSync(lock) && existsSync(stage))
 })
 
 test('delayed associations cannot query a different space or revive after eviction', async () => {
