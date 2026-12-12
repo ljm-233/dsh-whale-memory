@@ -64,7 +64,11 @@ jobs:
           JS
 
   dsh-host:
-    name: DSH host smoke (loopback provider)
+    name: DSH host smoke (${{ matrix.dsh }})
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ['0.2.2-rc.5', '0.3.0-alpha.1']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -75,7 +79,7 @@ jobs:
         with:
           node-version: 24
       - name: Install pinned DSH host
-        run: npm install --prefix "$RUNNER_TEMP/whale-dsh" --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+        run: npm install --prefix "$RUNNER_TEMP/whale-dsh" --no-audit --no-fund "@deepseek-ai/dsh@${{ matrix.dsh }}"
       - name: Verify provider-bound context, real tool transport and profile isolation
         env:
           WHALE_DSH_BIN: ${{ runner.temp }}/whale-dsh/node_modules/@deepseek-ai/dsh/lib/bin.js

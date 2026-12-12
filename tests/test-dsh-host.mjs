@@ -24,6 +24,17 @@ const toolInput = {
   description: 'Read synthetic files and verify nested repository',
   command: 'cat db/HANDOVER.md notes/VOICE.md INDEX.md && git -C body/native3 rev-parse --show-toplevel && git -C body/native3 ls-files --error-unmatch -- tracked.txt && test -z "$(git -C body/native3 ls-files -- scratch.txt)" && echo UNTRACKED_OK',
 }
+const privateTools = ['memory_backup','memory_correct','memory_find','memory_policy','memory_read','memory_recall','preference','timeline_recent']
+const privateDeclarations = (payload) => (payload?.tools ?? [])
+  .map(({name}) => name).filter((name) => privateTools.includes(name)).sort()
+const assertNoPrivateTools = (payloads) => {
+  const main = payloads.filter(hasBash)
+  assert.ok(main.length,'expected at least one main provider request')
+  for (const payload of main) {
+    assert.deepEqual(privateDeclarations(payload), [], 'private tool schemas must not reach this session')
+    assert.ok(payload.tools.some(({name}) => name === 'web_read'), 'unrelated web_read remains visible')
+  }
+}
 const hasBash = (body) => body.tools?.some((t) => t.name === 'bash')
 const bytes = (v) => Buffer.byteLength(JSON.stringify(v ?? null),'utf8')
 const logWireSizes = (scenario, payloads) => {
@@ -47,7 +58,8 @@ const server = createServer(async (req, res) => {
     }
     const body = JSON.parse(raw)
     requestLog.push(body)
-    const last = body.messages?.at(-1)?.content ?? []
+    // Adding tools to a resumed turn may append a system projection after the user message.
+    const last = body.messages?.findLast(({role}) => role !== 'system')?.content ?? []
     const messages = JSON.stringify(body.messages ?? [])
     const project = hasBash(body) && messages.includes('PROJECT_CHECK_CI')
     const recall = body.tools?.some((t) => t.name === 'memory_recall') && messages.includes('RECALL_CHECK_CI')
@@ -221,12 +233,14 @@ try {
   writeFileSync(patch,readFileSync(patch,'utf8')+'    memoryPath: '+JSON.stringify(restoredDir)+'\n')
   const startDenied=requestLog.length
   const deniedOutput=await invoke(['--profile','test-friend','--json','--permission-mode','read-only','--approval-policy','never','RECALL_CHECK_CI unapproved'])
-  assert.match(deniedOutput,/Private memory is not enabled for this DSH session/)
-  assert.doesNotMatch(deniedOutput,/找到 3 条|DO_NOT_ATTACH_UNREQUESTED_FACT/)
-  const deniedWire=requestLog.slice(startDenied).filter(hasBash).at(-1)
-  assert.doesNotMatch(JSON.stringify(deniedWire),/人工测试内容|DO_NOT_ATTACH_UNREQUESTED_FACT/,'private entries never reach the unapproved session')
+  assert.doesNotMatch(deniedOutput,/Private memory is not enabled|找到 3 条|DO_NOT_ATTACH_UNREQUESTED_FACT/)
+  assert.doesNotMatch(deniedOutput,/"type":"tool_call"/)
+  const deniedWires=requestLog.slice(startDenied)
+  assertNoPrivateTools(deniedWires)
+  assert.doesNotMatch(JSON.stringify(deniedWires),/人工测试内容|DO_NOT_ATTACH_UNREQUESTED_FACT/)
   assert.ok(ownerSession,'host gave the first session an ID')
-  writeFileSync(patch,readFileSync(patch,'utf8')+'    privateContextSessionIds: ['+JSON.stringify(ownerSession)+']\n')
+  const unapprovedPatch=readFileSync(patch,'utf8')
+  writeFileSync(patch,unapprovedPatch+'    privateContextSessionIds: ['+JSON.stringify(ownerSession)+']\n')
   const start=requestLog.length
   const recallOutput=await invoke(['--profile','test-friend','--session-id',ownerSession,'--json','--permission-mode','read-only','--approval-policy','never','RECALL_CHECK_CI'])
   const rec=recallOutput.split('\n').filter((row)=>row.startsWith('{')).map((row)=>JSON.parse(row))
@@ -238,6 +252,7 @@ try {
   assert.match(response.result,/找到 3 条/)
   assert.doesNotMatch(response.result,/DO_NOT_ATTACH_UNREQUESTED_FACT/)
   assert.ok(response.result.length<500)
+  assert.deepEqual(privateDeclarations(requestLog.slice(start).find(hasBash)), privateTools)
   const returned=requestLog.slice(start).filter(hasBash).at(-1)
   assert.match(JSON.stringify(returned),/找到 3 条/, 'compact evidence reaches provider')
   assert.doesNotMatch(JSON.stringify(returned),/DO_NOT_ATTACH_UNREQUESTED_FACT/)
@@ -247,7 +262,8 @@ try {
 
   const deniedHandoverStart=requestLog.length
   const deniedHandover=await invoke(['--profile','test-friend','--json','--permission-mode','read-only','--approval-policy','never','HANDOVER_CHECK_CI'])
-  assert.match(deniedHandover,/Private memory is not enabled for this DSH session/)
+  assert.doesNotMatch(deniedHandover,/"type":"tool_call"|Private memory is not enabled/)
+  assertNoPrivateTools(requestLog.slice(deniedHandoverStart))
   assert.doesNotMatch(JSON.stringify(requestLog.slice(deniedHandoverStart)),/OWNER_HANDOVER_FIXTURE_NEVER_LEAK/)
   const resumeStart=requestLog.length
   await invoke(['--profile','test-friend','--session-id',ownerSession,'--json','--permission-mode','read-only','--approval-policy','never','HANDOVER_CHECK_CI'])
@@ -279,6 +295,15 @@ try {
   // interpret this regression as redaction of copies already sent.
   logWireSizes('approved-casual-after-recall',casualWires)
   console.log('OK ordinary chat after private recall: no repeated tool call or attachment')
+
+  writeFileSync(patch,unapprovedPatch)
+  const revokeStart=requestLog.length
+  const revoked=await invoke(['--profile','test-friend','--session-id',ownerSession,'--json','--permission-mode','read-only','--approval-policy','never','CASUAL_CHECK_CI revoked'])
+  assert.doesNotMatch(revoked,/"type":"tool_call"/)
+  const revokeWires=requestLog.slice(revokeStart)
+  assertNoPrivateTools(revokeWires)
+  assert.match(JSON.stringify(revokeWires),/CASUAL_CHECK_CI revoked/)
+  console.log('OK per-session admission: 0/8 unapproved, 8/8 approved, 0/8 after revocation')
 
 } finally {
   server.closeAllConnections()
