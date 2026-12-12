@@ -64,20 +64,6 @@ window.__ModuleLoader__.load({
      *   3. `desc` 一行、≤25 字；更长的解释进 `long`（渲染成 title 悬停）。
      *      组标题下最多一句话（≤30 字）。
      *
-     * 同一版再往前一步：四个区 → 四条页签（见下面 TAB_KEY）。
-     *
-     *   1. 页签条吸顶，当前页签高亮；点 / ←→ 切页，不刷新。
-     *   2. 四页**全部渲染、只隐藏**（`hidden`）——未保存的输入是 Row 的组件状态，
-     *      卸载就丢；隐藏还能让「切回来」是瞬时的。见 renderZone。
-     *   3. 状态条只在第一页顶部（其余页各有一条自己的计数，例如诊断页的 spk 覆盖率）。
-     *
-     * 0.28.19：五条页签——库里的东西从第一页搬出来，单独一页。
-     *
-     *   before  第一页 = 状态条 + 只读预览 + 热区/冷区/场景/画像/图谱/空间（挤成一坨）
-     *   after   第一页只说明「它现在怎么想我」；「记忆内容」一页专门翻东西，
-     *           每条记忆两行（摘要 / 空间·来源·重要度·命中·层级·最后想起·在哪一区），
-     *           热冷占比条、空间下拉带条数、场景的「今天触发过没有」都在这一页。
-     *
      * 默认值不在这里写——渲染时从表单快照的 `base` 层取，少一处副本就少一处说谎的地方。
      */
     /** react 只在这里 require 一次：下面的小构件与 h(...) 都要它。 */
@@ -177,7 +163,7 @@ window.__ModuleLoader__.load({
             long: '最多 240 字，只填写可以给该 profile 所有会话看到的语气偏好，不放隐私。' },
           { tier: 'adv', path: ['privateHandover'], label: '私人交接', kind: 'string', desc: '仅批准会话续接工作时按需读取，不自动注入',
             long: '最长 360 字。用配置文件的 privateContextSessionIds 指定可信的会话 ID；默认无人能读。' },
-          { tier: 'adv', path: ['memoryCardAudience'], label: '动态卡可见范围', kind: 'select', desc: '默认仅已批准的会话',
+          { tier: 'adv', path: ['memoryCardAudience'], label: '动态卡可见范围', kind: 'select', desc: '只影响自动记忆卡；私有工具另行授权',
             long: '名单通过配置文件的 privateContextSessionIds 设置。所有会话包含该 profile 的任何群聊，不建议与私聊共用。',
             options: [
               { value: 'approved', label: '仅已批准会话' },
@@ -1473,7 +1459,7 @@ window.__ModuleLoader__.load({
           }, '刷新')),
         failed === ''
           ? null
-          : h('p', { style: { fontSize: '11px', color: '#ff8f8f', margin: 0, lineHeight: 1.5 } }, `读取失败：${failed}`),
+          : h('p', { style: { fontSize: '12px', fontWeight: 600, margin: 0, lineHeight: 1.5 } }, `读取失败：${failed}`),
         peopleBody(data, { openSpk, onToggle: toggle, entriesOf }))
     }
 
@@ -1505,6 +1491,7 @@ window.__ModuleLoader__.load({
       }
 
       const rowStyle = {
+        flexWrap: 'wrap',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -1512,12 +1499,11 @@ window.__ModuleLoader__.load({
         padding: '5px 0',
         borderTop: '1px solid rgba(128,128,128,0.10)',
       }
-      // 名称和那行说明挤在同一行：整行 28px 上下，一屏能看见十几项。
-      const labelStyle = { display: 'flex', alignItems: 'baseline', gap: '8px', minWidth: '0', flex: '1 1 auto' }
+      // 控件空间不足时换行，说明保持可读。
+      const labelStyle = { display: 'flex', alignItems: 'baseline', minWidth: '0', flex: '1 1 180px', flexDirection: 'column', gap: '2px' }
       const nameStyle = { fontSize: '13px', flexShrink: 0, whiteSpace: 'nowrap' }
       const descStyle = {
-        fontSize: '11px', opacity: 0.5, minWidth: '0',
-        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        fontSize: '12px', opacity: 0.76, minWidth: 0, overflowWrap: 'anywhere',
       }
       const suffixStyle = { fontSize: '11px', opacity: 0.45, whiteSpace: 'nowrap' }
       const metaStyle = { fontSize: '11px', opacity: 0.6, fontFamily: 'monospace' }
@@ -1588,13 +1574,12 @@ window.__ModuleLoader__.load({
               style: {
                 fontSize: '11px', padding: '1px 4px', borderRadius: '4px',
                 border: '1px solid currentColor', background: 'transparent', color: 'inherit',
-                // 原生下拉弹出层由浏览器画，默认浅色底；不钉死文字色就会白底白字。
-                colorScheme: 'light',
+                colorScheme: 'inherit',
               },
             }, ...opts.map((o) => h('option', {
               key: String(o.value),
               value: String(o.value),
-              style: { color: '#111', background: '#fff' },
+              style: { color: 'CanvasText', background: 'Canvas' },
             }, o.label ?? String(o.value))))
           }
           if (field.kind === 'bool') {
@@ -1602,7 +1587,7 @@ window.__ModuleLoader__.load({
             if (typeof Switch === 'function') {
               return h(Switch, { checked, label: field.label, disabled, onChange: (next) => onWrite(next) })
             }
-            return h('input', { type: 'checkbox', checked, disabled, onChange: (e) => onWrite(e.target.checked) })
+            return h('input', { type: 'checkbox', 'aria-label': field.label, checked, disabled, onChange: (e) => onWrite(e.target.checked) })
           }
           const props = {
             type: 'number',
@@ -1653,7 +1638,7 @@ window.__ModuleLoader__.load({
           ),
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 } },
+            { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', maxWidth: '100%' } },
             overridden && !disabled
               ? h(
                 'button',
@@ -1680,8 +1665,8 @@ window.__ModuleLoader__.load({
               style: {
                 fontSize: '11px',
                 minWidth: '0',
-                color: saveFailed ? '#ff8f8f' : 'inherit',
-                opacity: saveFailed ? 1 : 0.55,
+                color: 'inherit', overflowWrap: 'anywhere',
+                fontWeight: saveFailed ? 700 : 500,
               },
             }, saveText),
           ),
@@ -2168,7 +2153,7 @@ window.__ModuleLoader__.load({
                       title: '画权重最高的前几条边',
                       style: { fontSize: '11px', padding: '1px 4px', borderRadius: '4px', border: '1px solid currentColor', background: 'transparent', color: 'inherit', colorScheme: 'light' },
                     }, ...[40, 80, 120, 200, 400].map((n) => h('option', {
-                      key: n, value: n, style: { color: '#111', background: '#fff' },
+                      key: n, value: n, style: { color: 'CanvasText', background: 'Canvas' },
                     }, `${n} 条`)))),
               ),
               // 图/列表上方那行统计：实体、边、这次实际画了几条，一眼对得上画面。
@@ -2307,7 +2292,7 @@ window.__ModuleLoader__.load({
           countBar(settled ? data.counts : null),
           actErr === ''
             ? null
-            : h('p', { style: { fontSize: '11px', color: '#ff8f8f', margin: '0 0 4px', lineHeight: 1.5 } }, actErr),
+            : h('p', { style: { fontSize: '12px', fontWeight: 600, margin: '0 0 4px', lineHeight: 1.5 } }, actErr),
           h(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '2px 0', flexWrap: 'wrap' } },
@@ -2372,9 +2357,9 @@ window.__ModuleLoader__.load({
           minWidth: 0,
         },
       },
-      h('span', { style: { fontSize: '10px', opacity: 0.5, letterSpacing: '0.04em' } }, label),
+      h('span', { style: { fontSize: '11px', opacity: 0.74, letterSpacing: '0.04em' } }, label),
       h('span', { style: { fontSize: '17px', fontWeight: 600, lineHeight: 1.2 } }, value),
-      hint ? h('span', { style: { fontSize: '10px', opacity: 0.45, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, hint) : null,
+      hint ? h('span', { style: { fontSize: '11px', opacity: 0.75, overflowWrap: 'anywhere' } }, hint) : null,
       )
 
       /**
@@ -2487,25 +2472,6 @@ window.__ModuleLoader__.load({
           return () => window.removeEventListener('hashchange', onHash)
         }, [])
 
-        // 键盘 ←/→ 切页签。正在输入框/下拉里敲字时不抢键。
-        React.useEffect(() => {
-          const onKey = (ev) => {
-            if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return
-            if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
-            const el = ev.target
-            const tag = String(el?.tagName ?? '').toUpperCase()
-            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable === true) return
-            ev.preventDefault()
-            setTab((prev) => {
-              const i = ZONES.findIndex((z) => z.id === prev)
-              const step = ev.key === 'ArrowRight' ? 1 : -1
-              return ZONES[(((i < 0 ? 0 : i) + step) + ZONES.length) % ZONES.length].id
-            })
-          }
-          window.addEventListener('keydown', onKey)
-          return () => window.removeEventListener('keydown', onKey)
-        }, [])
-
         React.useEffect(() => {
           let alive = true
           const load = (url, setter) => {
@@ -2540,7 +2506,7 @@ window.__ModuleLoader__.load({
         const inst = memoryStatus?.install ?? null
         const chips = statusChipsOf(memoryStatus, moodNow, capRaw)
         const statusBar = h('div', {
-          style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(112px, 1fr))', gap: '8px' },
+          style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(130px, 100%), 1fr))', gap: '8px' },
         }, ...chips.map((c) => Stat(c.label, c.value, c.hint)))
 
         const settingsStatus = effectiveContextOf(memoryStatus?.context, snaps.memory.value)
@@ -2720,92 +2686,50 @@ window.__ModuleLoader__.load({
           footNotes.push(`主动消息：${proactiveStatus.isQuietHours ? '免打扰中' : '可发'} · 今天 ${proactiveStatus.state?.dailyCount?.[localDayKey()] ?? 0} 条 · ${lastSentAt ? `上次开口 ${fmtTime(Number(lastSentAt))}` : '还没跑过'}`)
         }
 
-        /**
-         * 页签条：吸顶、当前页签高亮、点一下切。
-         *
-         * 吸顶用的是半透明灰 + `backdrop-filter`，不写死主题色——浅色深色都
-         * 只略微提亮一层，滚过去的内容被糊掉，名字始终读得清。
-         */
-        const tabbar = h('div', {
-          role: 'tablist',
-          'aria-label': '设置分类',
-          style: {
-            position: 'sticky',
-            top: 0,
-            zIndex: 3,
-            display: 'flex',
-            gap: '6px',
-            flexWrap: 'wrap',
-            margin: '0 0 4px',
-            padding: '6px 0',
-            background: 'rgba(128,128,128,0.10)',
-            backdropFilter: 'blur(8px)',
-            WebkitBackdropFilter: 'blur(8px)',
-            borderBottom: '1px solid rgba(128,128,128,0.18)',
-          },
-        },
-        ...ZONES.map((zone) => {
-          const active = zone.id === tab
-          return h('button', {
-            key: zone.id,
-            type: 'button',
-            role: 'tab',
-            id: `${NS}-tab-${zone.slug}`,
-            'aria-selected': active ? 'true' : 'false',
-            'aria-controls': `${NS}-panel-${zone.slug}`,
-            // 只有当前页签进 Tab 序列：一次 Tab 就到页签条，←→ 在条内移动。
-            tabIndex: active ? 0 : -1,
-            title: zone.long,
-            onClick: () => setTab(zone.id),
-            style: {
-              ...pillStyle,
-              fontWeight: active ? 600 : 400,
-              opacity: active ? 1 : 0.6,
-              background: active ? 'rgba(128,128,128,0.22)' : 'transparent',
-              borderColor: active ? 'rgba(128,128,128,0.62)' : 'rgba(128,128,128,0.28)',
-              whiteSpace: 'nowrap',
-            },
-          }, zone.title)
-        }))
+        const section = { now: 'now', intake: 'intake', wake: 'intake', content: 'content', people: 'content', diag: 'diag' }[tab]
+        const navigation = (items, current, label) => h('nav', {
+          'aria-label': label,
+          style: { display: 'flex', flexWrap: 'wrap', gap: '6px' },
+        }, ...items.map(([id, title]) => h('button', {
+          key: id, type: 'button', 'aria-current': id === current ? 'page' : undefined,
+          onClick: () => setTab(id),
+          style: { ...pillStyle, padding: '7px 12px', fontWeight: id === current ? 700 : 400,
+            background: id === current ? 'rgba(128,128,128,.20)' : 'transparent' },
+        }, title)))
+        const tabbar = navigation([['now', '概览'], ['intake', '设置'], ['content', '浏览'], ['diag', '备份与维护']], section, '记忆导航')
+        const subnav = section === 'intake'
+          ? navigation([['intake', '记忆与空间'], ['wake', '主动消息']], tab, '设置分类')
+          : section === 'content' ? navigation([['content', '记忆内容'], ['people', '人']], tab, '浏览分类') : null
+        const disclosure = (title, body) => h('div', { key: title, style: { marginTop: '6px' } },
+          h('button', { type: 'button', 'aria-expanded': !!advOpen[title],
+            style: { ...pillStyle, textAlign: 'left', width: '100%', padding: '9px 12px' },
+            onClick: () => setAdvOpen(prev => ({ ...prev, [title]: !prev[title] })) },
+          (advOpen[title] ? '▾ ' : '▸ ') + title),
+          advOpen[title] ? body() : null)
 
-        /** 一个区的地址（页签面板 id 与分享用的 hash 都由它派生）。 */
-        const panelId = (zone) => `${NS}-panel-${zone.slug}`
-
-        /**
-         * 一个区（= 一页）：常用项直接摊开，其余收进「高级（N 项）」折叠。
-         *
-         * 常用 = `tier: 'core'`（全页合计 ≤14 项，选的是最可能被改的那几项）；
-         * 高级 = 其余全部，默认折叠。折叠是每个区各一个，不串台。
-         *
-         * 非当前页**照样渲染，只加 `hidden`**：未保存的输入是 Row 自己的组件
-         * 状态（草稿 + 「正在敲」标记），一卸载就回到旧值——切页丢字比切页慢
-         * 更不能接受；`hidden` 还顺手把它移出无障碍树，屏幕阅读器只读当前页。
-         */
+        const quick = new Set(['memoryCardEnabled', 'moodMode'])
         const renderZone = (zone) => {
           const active = zone.id === tab
-          const groups = available.filter((g) => (g.zone ?? 'intake') === zone.id)
-          const coreFields = []
-          const advFields = []
-          for (const group of groups) {
-            for (const field of group.fields) {
-              (field.tier === 'core' ? coreFields : advFields).push({ group, field })
-            }
-          }
-          const coreActions = zone.id === 'diag' ? ACTIONS.filter((a) => a.tier === 'core') : []
-          const advActions = zone.id === 'diag' ? ACTIONS.filter((a) => a.tier === 'adv') : []
-          const advCount = advFields.length + advActions.length
-          const open = advOpen[zone.id] === true
-
           const coreBody = []
-          // 状态条挂在第一页顶部，不往下每页重复一遍。
-          if (zone.id === ZONES[0].id) coreBody.push(statusBar)
-          if (zone.id === 'now') coreBody.push(nowView)
-          if (zone.id === 'diag') coreBody.push(diagCounter)
-          for (const item of coreFields) coreBody.push(renderFieldRow(item.group, item.field))
-          for (const action of coreActions) coreBody.push(renderActionRow(action))
-          // 记忆内容（热区/冷区/场景/画像/图谱/空间）自己占一页：
-          // 第一页只留状态条 + 只读预览，翻东西到这一页来。
-          // 人自己占一页：只读，点开一个人看他最近十条（复用记忆行渲染）。
+          if (zone.id === 'now') coreBody.push(statusBar, nowView, h('h3', { style: { margin: '6px 0', fontSize: '14px' } }, '常用操作'))
+          if (zone.id === 'diag') {
+            coreBody.push(renderActionRow(ACTIONS.find(a => a.id === 'backup')), diagCounter)
+            coreBody.push(disclosure('运行诊断', () => h('div', null, diagStats, ...footNotes.map(text => h('p', { key: text }, text)))))
+            coreBody.push(disclosure('运行维护操作', () => ACTIONS.filter(a => a.id !== 'backup').map(renderActionRow)))
+            if (actionNotes.length) coreBody.push(h('p', { role: 'status' }, actionNotes.join(' · ')))
+          }
+          for (const group of available) {
+            const fields = group.fields.filter(field => {
+              const target = group.zone === 'now' && !quick.has(field.path[0]) ? 'intake' : group.zone
+              return target === zone.id
+            })
+            const common = fields.filter(f => f.tier === 'core')
+            const advanced = fields.filter(f => f.tier !== 'core')
+            if (zone.id === 'now') coreBody.push(...common.map(field => renderFieldRow(group, field)))
+            else if (common.length) coreBody.push(renderGroupCard(group, common))
+            if (advanced.length) coreBody.push(disclosure('高级 · ' + group.title,
+              () => advanced.map(field => renderFieldRow(group, field))))
+          }
           if (zone.id === 'people') {
             coreBody.push(h(PeopleView, {
               key: 'people',
@@ -2823,28 +2747,10 @@ window.__ModuleLoader__.load({
             }))
           }
 
-          const advBody = []
-          if (open) {
-            if (zone.id === 'diag' && diagStats !== null) advBody.push(diagStats)
-            for (const group of groups) {
-              const fields = group.fields.filter((f) => f.tier !== 'core')
-              if (fields.length > 0) advBody.push(renderGroupCard(group, fields))
-            }
-            for (const action of advActions) advBody.push(renderActionRow(action))
-            if (actionNotes.length > 0) {
-              advBody.push(h('p', {
-                key: 'actionNotes',
-                style: { fontSize: '11px', opacity: 0.6, margin: '4px 0 0' },
-              }, actionNotes.join(' · ')))
-            }
-          }
-
-          if (coreBody.length === 0 && advCount === 0) return null
           return h('section', {
             key: zone.id,
-            id: panelId(zone),
-            role: 'tabpanel',
-            'aria-labelledby': `${NS}-tab-${zone.slug}`,
+            id: `${NS}-panel-${zone.slug}`,
+            'aria-label': zone.title,
             hidden: !active,
             style: {
               // hidden 属性对上样式表里的 display 是不保证赢的（UA 的 [hidden]
@@ -2864,19 +2770,6 @@ window.__ModuleLoader__.load({
             title: zone.long,
           }, zone.hint),
           ...coreBody,
-          advCount === 0
-            ? null
-            : h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' } },
-              h('button', {
-                type: 'button',
-                onClick: () => setAdvOpen((prev) => ({ ...prev, [zone.id]: prev[zone.id] !== true })),
-                style: pillStyle,
-              }, open ? '收起高级' : `高级（${advCount} 项）`),
-              open ? null : h('span', { style: { fontSize: '11px', opacity: 0.4 } }, '平时不用动的都在这里'),
-            ),
-          open
-            ? h('div', { style: { display: 'flex', flexDirection: 'column' } }, ...advBody)
-            : null,
           )
         }
 
@@ -2893,18 +2786,15 @@ window.__ModuleLoader__.load({
             style: { ...pillStyle, opacity: 0.75 },
           }, '刷新'),
           ),
-          tabbar,
+          tabbar, subnav,
           // 只读态不是「控件灰了」就完事：说清为什么灰、要改该动哪个文件。
-          snaps.memory.writable || available.every((g) => g.form !== 'memory')
+          available.every(g => snaps[g.form].writable)
             ? null
             : h('p', {
-              style: { fontSize: '11px', color: '#ff8f8f', margin: 0, lineHeight: 1.6 },
-            }, '配置文件只读（writable=false），控件改不了：手改 ~/.dsh/profiles/web/cordis.patch.yml 的 config 段，改完重启 dsh。'),
+              style: { fontSize: '12px', fontWeight: 600, margin: 0, lineHeight: 1.6 },
+            }, '灰色控件对应的配置只读（writable=false）。请在当前 profile 的 cordis.patch.yml 修改对应插件配置。'),
           ...ZONES.map(renderZone),
-          ...footNotes.map((text, i) => h('p', {
-            key: `n${i}`,
-            style: { fontSize: '11px', opacity: 0.55, margin: 0, lineHeight: 1.6 },
-          }, text)),
+
         )
       }
 

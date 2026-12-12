@@ -208,7 +208,7 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   assert.deepEqual(A.filter((a) => a.tier === 'core').map((a) => a.id), ['backup'], '备份按钮在常用里')
   // 高级默认折叠：没点之前，高级里的东西一个都不渲染
   // 2026-11-08：现在区多了一组「眼睛（摄像头）」9 项 ⇒ 3 → 12
-  assert.ok(html.includes('高级（'), '高级入口')
+  assert.ok(html.includes('高级 · '), '高级入口')
   // 2026-11-08：主动消息多了一组「定时叫醒（drop_by_at）」10 项 ⇒ 13 → 23
   assert.ok(!html.includes('收起高级'), '默认是折叠的')
   for (const hidden of ['打分公式', '自动写日记', '导出目录', '影子模式', '免打扰起点', '心情半衰期', '热区条数上限']) {
@@ -262,25 +262,14 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   assert.deepEqual(Z.map((z) => z.slug), ['mood', 'memory', 'content', 'people', 'wake', 'diag'], '六条页签的 hash 名字，按顺序')
   assert.deepEqual(Z.map((z) => z.id), ['now', 'intake', 'content', 'people', 'wake', 'diag'], '记忆内容排在「记忆与空间」后面，「人」紧跟其后')
 
-  // 2) 页签条：六个名字按顺序、每个都是 role="tab"。
-  const barStart = html.indexOf('role="tablist"')
-  assert.ok(barStart > 0, '页签条要有 role="tablist"')
-  const barHtml = html.slice(barStart, html.indexOf('</div>', barStart))
-  assert.deepEqual([
-    ...barHtml.matchAll(/role="tab"[^>]*>([^<]+)</g),
-  ].map((m) => m[1]), ['控制台', '记忆与空间', '记忆内容', '人', '主动消息', '诊断与维护'], '页签条六个名字按顺序')
-  assert.ok(/id="dsh-whale-memory-tab-mood"[^>]*aria-selected="true"/.test(html), '默认停在第一页（mood 高亮）')
-  assert.equal((html.match(/aria-selected="true"/g) ?? []).length, 1, '只有一条页签是高亮的')
-  assert.equal((html.match(/tabindex="0"/g) ?? []).length, 1, '只有当前页签进 Tab 序列（其余 tabindex=-1）')
-  assert.equal((html.match(/tabindex="-1"/g) ?? []).length, 5, '其余五条页签 tabindex=-1')
-
+  const nav = html.match(/<nav[^>]*aria-label="记忆导航"[^>]*>(.*?)<\/nav>/s)?.[1]
+  assert.deepEqual([...nav.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map(m => m[1]), ['概览', '设置', '浏览', '备份与维护'])
+  assert.match(nav, /aria-current="page"[^>]*>概览/)
   // 3) 四页都渲染，只给非当前页加 hidden——卸载会把没保存的草稿丢掉。
   const panels = {}
   for (const m of html.matchAll(/<section\b[^>]*>/g)) {
     const slug = /id="dsh-whale-memory-panel-([a-z]+)"/.exec(m[0])?.[1]
     if (slug === undefined) continue
-    assert.ok(m[0].includes('role="tabpanel"'), `${slug} 面板带 role="tabpanel"`)
-    assert.ok(m[0].includes(`aria-labelledby="dsh-whale-memory-tab-${slug}"`), `${slug} 面板指向自己的页签`)
     panels[slug] = { html: html.slice(m.index + m[0].length, html.indexOf('</section>', m.index)), hidden: /\shidden(=""|\s|>)/.test(m[0]) }
   }
   assert.deepEqual(Object.keys(panels), ['mood', 'memory', 'content', 'people', 'wake', 'diag'], '六页都在 DOM 里')
@@ -290,7 +279,7 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   // 4) 隐藏页里的控件照样在——切回来时草稿还在。
   assert.ok(panels.memory.html.includes('注入字符上限'), '隐藏的页里控件仍在（只隐藏不卸载）')
   // 这一套假件里 fetch 一律失败，所以预览走「读不到状态」那一支——文案换，位置不变。
-  assert.ok(panels.mood.html.includes('下面是配置项'), '第一页有只读预览')
+  assert.ok(panels.mood.html.includes('当前生效状态'), '第一页有只读预览')
   assert.ok(panels.diag.html.includes('下面是配置项'), '诊断页有自己那条计数（spk 覆盖率，读不到时写读不到）')
   // 「记忆内容」一页：库里的东西搬过来了，第一页不再有列表。
   for (const text of ['热区', '冷区', '场景', '画像', '图谱', '空间']) {
@@ -299,6 +288,10 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   assert.ok(panels.content.html.includes('全部空间'), '记忆内容页有空间的全部/单空间开关')
   assert.ok(!panels.mood.html.includes('全部空间'), '第一页不再挂记忆列表')
   assert.ok(!panels.mood.html.includes('冷区'), '第一页不再挂冷区列表')
+
+  assert.ok(!panels.mood.html.includes('高级 · ') && !panels.mood.html.includes('实例称呼'))
+  assert.ok(panels.memory.html.includes('高级 · 上下文开关'))
+  assert.ok(panels.diag.html.includes('备份一份') && panels.diag.html.includes('运行维护操作'))
 
   // 5) 状态条只在第一页：其余页一个「今日记忆计数」都不许有。
   assert.ok(panels.mood.html.includes('今日记忆计数'), '状态条在第一页顶部')
