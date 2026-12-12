@@ -30,6 +30,15 @@ jobs:
         with:
           node-version: 24
       - run: npm run test:portable
+      - name: Check plugin install rollback on Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if ("$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" -ne '5.1') {
+            throw "Expected Windows PowerShell 5.1; got $($PSVersionTable.PSVersion)"
+          }
+          node tests/test-install-rollback.mjs
+          exit $LASTEXITCODE
 
   settings-and-regression:
     name: Settings UI and full regression
