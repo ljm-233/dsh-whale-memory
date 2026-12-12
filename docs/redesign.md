@@ -94,3 +94,16 @@ node scripts/workspace-inspect.mjs <工作区根> <具体文件或目录>
   这不代表任意断电点都能自动修复；生产安装仍须有独立备份。
 - Web 工具和 DSH 会话工具是两条不同的权限路径。部署前在目标 Web profile
   确认宿主认证和访问范围，未验明前仅用本机配置，不开放远程设置或维护入口。
+
+### 长会话评分
+
+`node tests/score-long-session.mjs evidence.json` 读取已人工核验或由测试采集器
+整理的 JSON 数组，每行一轮：`arm` 为 main / candidate-off / candidate-on，
+`case` 为 idle / resume / ownership，`cache` 为 cold / warm / unknown，
+`status` 为 completed / timeout / error。另填 `toolCalls`、可选的
+`firstToolMs`、`readFiles`（工具输出确实出现标记的必读文件）、
+`gitVerified`（输出核实两个文件的归属与追踪状态）、`loopObserved`。
+`requests` 中每个实际模型请求一条，记录 input / cacheHit / cacheMiss /
+output；沿用提供方对字段的定义，缺项留空，不能补零或与 input 再相加。
+评分分开统计冷、热缓存，没完成不算成功，不把工具事件当作模型请求。
+评分器不负责导入 DSH 会话；不要把原始日志、真实路径或请求体交给它。
