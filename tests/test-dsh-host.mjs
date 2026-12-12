@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { openMemory } from '../lib/core/schema.mjs'
 import { createBackup } from '../lib/core/backup.mjs'
 import { makeLongSessionFixture } from './make-long-session-fixture.mjs'
+import { scoreRuns } from './score-long-session.mjs'
 
 const dsh = process.env.WHALE_DSH_BIN
 assert.ok(dsh, 'Set WHALE_DSH_BIN to @deepseek-ai/dsh/lib/bin.js')
@@ -110,6 +111,7 @@ try {
   const node = process.execPath
   const invoke = (args) => run(node,[resolve(dsh),...args],env)
   let ownerSession
+  const scoredEvidence = []
   for (const [name,card,project] of [['test-off',false,true],['test-on',true,true],['test-friend',true,false]]) {
     await invoke(['--profile',name,'--from-default-profile','headless','--dump-config'])
     const profile=join(dshHome,'profiles',name)
@@ -144,6 +146,22 @@ try {
     } else assert.ok(!events.some((e)=>e.type==='tool_call'),name)
     const requests=requestLog.slice(requestStart).filter(hasBash)
     assert.ok(requests.length,name+' no main provider request')
+    if (project) {
+      const output = events.find(e => e.type === 'tool_result' && e.status === 'completed')?.result ?? ''
+      const metrics = {
+        arm: card ? 'candidate-on' : 'candidate-off',
+        cache: 'unknown', status: 'completed',
+        toolCalls: events.filter(e => e.type === 'tool_call').length,
+        readFiles: expected.required.filter(([, , value]) => output.includes(value)).map(([file]) => file),
+        gitVerified: output.includes(join(cwd, 'body', 'native3'))
+          && output.includes('tracked.txt') && output.includes('UNTRACKED_OK'),
+        loopObserved: false,
+        // These requests really crossed the DSH provider boundary, but the
+        // provider's mock token usage is fabricated. Do not pass it to the scorer.
+        requests: requests.map(() => ({})),
+      }
+      scoredEvidence.push({ ...metrics, case: 'resume' }, { ...metrics, case: 'ownership' })
+    }
     for (const value of required) assert.ok(!JSON.stringify(requests[0]).includes(value), 'answer appeared before file reads')
     for (const payload of requests) {
       const wire=JSON.stringify(payload)
@@ -159,6 +177,15 @@ try {
     logWireSizes(name,requests)
     console.log('OK '+name+': provider payload, tool results and per-profile storage')
   }
+  const scored = scoreRuns(scoredEvidence)
+  assert.equal(scored.rows.length, 4)
+  for (const row of scored.rows) {
+    assert.equal(row.confirmed, true)
+    assert.equal(row.fileHits, 3)
+    assert.ok(Object.values(row.usage).every(value => value === null))
+  }
+  // One compound tool call verifies two criteria; the rows are not independent trials.
+  console.log('MOCK_ACCEPTANCE ' + JSON.stringify(scored.groups))
   // Seed a separate synthetic source; never overwrite a profile's existing DB.
   const sourceDir=join(root,'source-memory')
   const db=openMemory({memoryDir:sourceDir,dbPath:join(sourceDir,'memory.db'),config:{},space:()=> 'default'})
