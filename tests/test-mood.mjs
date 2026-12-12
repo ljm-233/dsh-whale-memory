@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 /**
  * 情绪系统的回归：判我自己的话（A）/ 注入四道闸（B）/ 「我不想做」那本账（C）。
  *
@@ -243,11 +244,11 @@ test('文案：一行、≤40 字、不带数字；沉或累时带「（不想�
  */
 const mount = (extra = {}, routesOut = new Map()) => {
   const dir = mkdtempSync(join(tmpdir(), 'wm-mood-'))
-  const handlers = new Map()
+  const handlers = new EventEmitter()
   const contexts = []
   const effect = (fn) => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} }
   const ctx = {
-    on: (name, fn) => handlers.set(name, fn),
+    on: (name, fn) => handlers.on(name, fn),
     inject: (deps, cb) => {
       const stub = { effect }
       if (deps.includes('systemPrompt')) {
@@ -271,8 +272,8 @@ const mount = (extra = {}, routesOut = new Map()) => {
 
 /** 走一轮：用户说一句 + 我回一句 + 轮末收尾。 */
 const runTurn = (handlers, sid, userText, selfText = '', kind = 'completed') => {
-  const fire = handlers.get('session/event')
-  assert.equal(typeof fire, 'function', '要挂 session/event 钩子')
+  const fire = (...args) => handlers.emit('session/event', ...args)
+  assert.ok(handlers.listenerCount('session/event') > 0, '要挂 session/event 钩子')
   if (userText !== '') {
     fire({ id: sid }, {
       type: 'user/message',

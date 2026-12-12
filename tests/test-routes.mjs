@@ -18,6 +18,14 @@ import { apply } from '../lib/index.mjs'
 const dir = mkdtempSync(join(tmpdir(), 'wm-routes-'))
 const routes = new Map()
 const tools = new Map()
+const approved = { agent: { session: { id: 'route-fixture' } } }
+const scopedSources = []
+const toolRegistry = {
+  register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) },
+  registered() { return [...tools.values()] },
+  setRoot() {},
+  include(source) { scopedSources.push(source); return () => scopedSources.splice(scopedSources.indexOf(source), 1) },
+}
 // 注册进来的 systemPrompt context 和事件钩子：记忆卡与召回限流都靠它们验
 const contexts = new Map()
 const handlers = new Map()
@@ -40,14 +48,14 @@ const ctx = {
       stub.webServer = { register: (route) => { routes.set(route.path, route.handler) } }
     }
     if (deps.includes('tools')) {
-      stub.tools = { register: (tool) => { tools.set(tool.name, tool) } }
+      stub.tools = toolRegistry
     }
     cb(stub)
   },
   effect,
 }
 
-apply(ctx, { memoryPath: dir, preferencePath: join(dir, 'PREFERENCE.md') })
+apply(ctx, { privateContextSessionIds: [approved.agent.session.id], memoryPath: dir, preferencePath: join(dir, 'PREFERENCE.md') })
 
 // ---- 记忆卡：走 runtime-context，不再是每轮 prepend 的一条 user 消息 ----
 {
@@ -318,63 +326,58 @@ const post = (path, body) => new Promise((ok) => {
 }
 
 // ---- 记忆工具：查与改错 ----
-if (!tools.has('memory_recall') && tools.size === 0) {
-  console.log('SKIP 记忆工具（这台机器上找不到 @deepseek-ai/dsh-tools）')
+const approvedTools = new Map(scopedSources.flatMap(source => source.getAll(approved.agent)).map(tool => [tool.name, tool]))
+if (approvedTools.size === 0 && process.env.WHALE_REQUIRE_TOOL_TEST !== '1') {
+  console.log('SKIP 记忆工具（未加载 DSH 工具依赖）')
 } else {
-  const recall = tools.get('memory_recall')
-  // 2026-11-08：合并 eye/drop-by 之后，这台机器上可能只注册得到 look/see/drop_by_at，
-  // 记忆那几个仍要 @deepseek-ai/dsh-tools 才出现。所以「有没有记忆工具」按实际能力判，
-  // 不拿它当整块的开关。
-  if (!recall) {
-    console.log('SKIP 记忆工具（这台机器上只注册到 look/see/drop_by_at 这一批）')
-  } else {
-  const fix = tools.get('memory_correct')
-  const policy = tools.get('memory_policy')
+  const recall = approvedTools.get('memory_recall')
+  const fix = approvedTools.get('memory_correct')
+  const policy = approvedTools.get('memory_policy')
   assert.ok(recall, '要注册 memory_recall')
   assert.ok(fix, '要注册 memory_correct')
   assert.ok(policy, '要注册 memory_policy')
 
   // 偏好：读、写、再读，并且旧版留了 .bak
-  const pref = tools.get('preference')
+  const pref = approvedTools.get('preference')
   assert.ok(pref, '要注册 preference')
-  assert.equal((await pref.execute({}, {})).preference, '', '一开始没有偏好文件')
-  const wrote = await pref.execute({ text: '# 我的偏好\n\n- 在意连续性' }, {})
+  assert.equal((await pref.execute({}, approved)).preference, '', '一开始没有偏好文件')
+  const wrote = await pref.execute({ text: '# 我的偏好\n\n- 在意连续性' }, approved)
   assert.equal(wrote.changed, true)
   assert.ok(wrote.preference.includes('在意连续性'))
-  assert.equal((await pref.execute({}, {})).preference.includes('在意连续性'), true)
+  assert.equal((await pref.execute({}, approved)).preference.includes('在意连续性'), true)
   assert.ok(existsSync(join(dir, 'PREFERENCE.md')), '写在记忆目录里')
 
   // 再写一次，旧内容进 .bak
-  await pref.execute({ text: '# 我的偏好\n\n- 现在更在意别的' }, {})
+  await pref.execute({ text: '# 我的偏好\n\n- 现在更在意别的' }, approved)
   assert.ok(existsSync(join(dir, 'PREFERENCE.md.bak')), '改过就留一份旧的')
   assert.ok(readFileSync(join(dir, 'PREFERENCE.md.bak'), 'utf8').includes('在意连续性'))
 
   // 取舍倾向：读、写、再读
-  assert.equal((await policy.execute({}, {})).policy, '')
-  const set = await policy.execute({ text: '做过的决定值得留' }, {})
+  assert.equal((await policy.execute({}, approved)).policy, '')
+  const set = await policy.execute({ text: '做过的决定值得留' }, approved)
   assert.equal(set.changed, true)
-  assert.equal((await policy.execute({}, {})).policy, '做过的决定值得留')
+  assert.equal((await policy.execute({}, approved)).policy, '做过的决定值得留')
   assert.equal((await call('/dsh-whale-memory/status')).body.policy, '做过的决定值得留')
 
-  const found = await recall.execute({ keyword: '冷区' }, {})
+  const found = await recall.execute({ keyword: '冷区' }, approved)
   assert.ok(found.count >= 1, '应该查得到刚才放进去的条目')
   assert.match(found.items[0].day, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
   assert.ok(['hot', 'cold'].includes(found.items[0].zone))
 
   const target = found.items[0]
-  const corrected = await fix.execute({ id: target.id, correction: '冷区这条记错了', reason: '测试' }, {})
+  const corrected = await fix.execute({ id: target.id, correction: '冷区这条记错了', reason: '测试' }, approved)
   assert.equal(corrected.ok, true)
   assert.equal(corrected.previousId, target.id)
 
   // 旧的那条不该再被查到
-  assert.equal((await recall.execute({ keyword: '冷区这条记错了' }, {})).count, 1)
-  const rendered = recall.output.render({}, await recall.execute({ keyword: '冷区这条记错了' }, {}))
+  assert.equal((await recall.execute({ keyword: '冷区这条记错了' }, approved)).count, 1)
+  const rendered = recall.output.render({}, await recall.execute({ keyword: '冷区这条记错了' }, approved))
   assert.ok(rendered[0].text.includes('冷区这条记错了'))
 
   // 撤回
-  const gone = await fix.execute({ id: corrected.id, action: 'retract', reason: '测试撤回' }, {})
+  const gone = await fix.execute({ id: corrected.id, action: 'retract', reason: '测试撤回' }, approved)
   assert.equal(gone.ok, true)
-  assert.equal((await recall.execute({ keyword: '冷区这条记错了' }, {})).count, 0)
+  assert.equal((await recall.execute({ keyword: '冷区这条记错了' }, approved)).count, 0)
 
   // 修订记录留痕
   const revs = new DatabaseSync(join(dir, 'memory.db')).prepare(
@@ -537,7 +540,6 @@ if (!tools.has('memory_recall') && tools.size === 0) {
   db2.close()
   console.log('OK 任务栈开机对齐')
 }
-  }
 
 console.log('\n全部通过')
 

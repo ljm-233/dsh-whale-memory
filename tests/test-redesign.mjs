@@ -414,6 +414,75 @@ test('executor guard blocks private reads and writes before access, but leaves w
   assert.equal(run('web_read').execute({},ctx('shared-room')),2)
 })
 
+test('conditional registration is fail-closed on legacy tools and rechecks live context', async () => {
+  const { scopedProfileToolRegistrar, PRIVATE_TOOL_DENIED } = await import('../lib/surface/tools-private.mjs')
+  let allow = ['approved'], space = 'default', invokes = 0
+  const spec = { name: 'memory_recall', execute: () => ++invokes }
+  const register = scopedProfileToolRegistrar((def)=>def,{approvedIds:()=>allow,space:()=>space})
+  const registered = new Map()
+  const scope = (id) => ({agent:{session:{id}}})
+  const makeTools = (supportsWhen) => ({
+    resolve() {},
+    register(definition, options) {
+      registered.set(definition.name, { definition, when: supportsWhen ? options?.when : undefined })
+      return () => registered.delete(definition.name)
+    },
+    executable(name) {
+      const entry = registered.get(name)
+      return entry?.when ? undefined : entry?.definition
+    },
+  })
+  const old = makeTools(false)
+  register({register: () => assert.fail('legacy registration must not be called')}, spec)
+  register(old, spec)
+  assert.equal(registered.size, 0, 'rollback if host silently discards when')
+  const tools = makeTools(true)
+  const dispose = register(tools, spec)
+  const active = registered.get(spec.name)
+  assert.equal(active.when(scope('approved')), true)
+  assert.equal(active.when(scope('other')), false)
+  assert.equal(active.when({session:{id:'approved'}}), false)
+  assert.equal(active.when(), false)
+  space = 'alternate'
+  assert.equal(active.when(scope('approved')), false)
+  space = 'default'
+  assert.equal(active.definition.execute({},scope('approved')),1)
+  allow = []
+  assert.equal(active.when(scope('approved')), false)
+  assert.throws(() => active.definition.execute({},scope('approved')), { message: PRIVATE_TOOL_DENIED })
+  assert.equal(invokes, 1, 'a stale accepted definition cannot touch the store')
+  dispose()
+  assert.equal(registered.size, 0)
+  register(old, { ...spec, name:'web_read' })
+  assert.ok(old.executable('web_read'), 'public web_read does not depend on conditional registration')
+})
+
+test('a scoped registry exposes definitions to the approved viewing scope only', async () => {
+  const { scopedProfileToolRegistrar, PRIVATE_TOOL_DENIED } = await import('../lib/surface/tools-private.mjs')
+  let allow=['approved'], source
+  const register = scopedProfileToolRegistrar((spec)=>spec,{approvedIds:()=>allow,space:()=>'default'})
+  const spec={name:'memory_read',execute:()=>42}
+  const dispose=register({
+    include(registry) { source=registry; return () => { source=undefined } },
+    registered() {},
+    setRoot() {},
+    register() { assert.fail('must not register a global private definition') },
+  }, spec)
+  const owner={session:{id:'approved'}}, other={session:{id:'other'}}
+  assert.deepEqual(source.getAll(), [])
+  assert.deepEqual(source.getAll(other), [])
+  assert.equal(source.get(spec.name, other), undefined)
+  const admitted=source.get(spec.name,owner)
+  assert.equal(source.getAll(owner)[0],admitted)
+  assert.equal(admitted.execute({}, {agent:owner}),42)
+  allow=[]
+  assert.deepEqual(source.getAll(owner), [])
+  assert.equal(source.get(spec.name,owner),undefined)
+  assert.throws(()=>admitted.execute({}, {agent:owner}),{message:PRIVATE_TOOL_DENIED})
+  dispose()
+  assert.equal(source,undefined)
+})
+
 test('timeline cannot use a caller-supplied session filter to reveal another room', async (t) => {
   const { registerTools } = await import('../lib/surface/tools.mjs')
   const db=dbAt(fixture(t)), reg=new Map()

@@ -44,10 +44,13 @@ jobs:
           node-version: 24
       - name: Install UI test dependencies outside the checkout
         run: npm install --prefix "$RUNNER_TEMP/whale-ui" --no-audit --no-fund --ignore-scripts react@19.3.1 react-dom@19.3.1
+      - name: Install scoped tool definitions for the route regressions
+        run: npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh-tools@0.2.2-rc.5
       - name: Run regression suite with the settings test required
         env:
           DSH_PROFILE_DIR: ${{ runner.temp }}/whale-ui
           WHALE_REQUIRE_UI_TEST: "1"
+          WHALE_REQUIRE_TOOL_TEST: "1"
         run: npm test
       - name: Verify npm package contents
         run: |
@@ -64,7 +67,11 @@ jobs:
           JS
 
   dsh-host:
-    name: DSH host smoke (loopback provider)
+    name: DSH host smoke (${{ matrix.dsh }})
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ['0.2.2-rc.5', '0.3.0-alpha.1']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -75,7 +82,7 @@ jobs:
         with:
           node-version: 24
       - name: Install pinned DSH host
-        run: npm install --prefix "$RUNNER_TEMP/whale-dsh" --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+        run: npm install --prefix "$RUNNER_TEMP/whale-dsh" --no-audit --no-fund "@deepseek-ai/dsh@${{ matrix.dsh }}"
       - name: Verify provider-bound context, real tool transport and profile isolation
         env:
           WHALE_DSH_BIN: ${{ runner.temp }}/whale-dsh/node_modules/@deepseek-ai/dsh/lib/bin.js

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 /**
  * 说话人（`entries.spk`）的回归：写入侧 / 对齐三种分支 / person 同名不冲突。
  *
@@ -36,10 +37,10 @@ const fakeGroupDb = (dir, rows) => {
 /** 用假 ctx 把插件搭起来（和 test-mood.mjs 一个路子）。 */
 const mount = (extra = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'wm-speaker-'))
-  const handlers = new Map()
+  const handlers = new EventEmitter()
   const effect = (fn) => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} }
   const ctx = {
-    on: (name, fn) => handlers.set(name, fn),
+    on: (name, fn) => handlers.on(name, fn),
     inject: (deps, cb) => {
       const stub = { effect }
       if (deps.includes('systemPrompt')) stub.systemPrompt = { section: () => {}, context: () => () => {} }
@@ -58,8 +59,8 @@ const mount = (extra = {}) => {
 
 /** 走一轮：用户说一句 + 我回一句 + 轮末收尾。 */
 const runTurn = (handlers, text, sid = 's1') => {
-  const fire = handlers.get('session/event')
-  assert.equal(typeof fire, 'function', '要挂 session/event 钩子')
+  const fire = (...args) => handlers.emit('session/event', ...args)
+  assert.ok(handlers.listenerCount('session/event') > 0, '要挂 session/event 钩子')
   fire({ id: sid }, {
     type: 'user/message',
     data: { source: { kind: 'user' }, content: [{ type: 'text', text }] },
