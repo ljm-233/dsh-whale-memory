@@ -127,3 +127,5 @@ docs/      设计说明与踩坑记录
 ## 许可
 
 MIT，见 `LICENSE`。
+
+维护者：遇到查不到记忆的反馈，可用[单次召回诊断](docs/recall-diagnostics.md)在隔离快照里核对。
