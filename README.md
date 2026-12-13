@@ -127,3 +127,5 @@ docs/      设计说明与踩坑记录
 ## 许可
 
 MIT，见 `LICENSE`。
+
+QQ 自然分条与 Web 气泡的设置、兼容连接器和迁移方式见 [文档](docs/qq-reply-bubbles.md)。

@@ -200,7 +200,13 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   assert.equal(new Set(fields.map((f) => f.path.join('.'))).size, fields.length, '不重复放同一个控件')
   // 2026-11-08：这条在合并前就已经和 client.js 对不上（实际是 14 个 core 字段 + 备份按钮 = 15）。
   // 眼睛 / 定时叫醒两组全是高级项，没往常用里加任何一项；所以改的只是这个陈旧数字，上限一起挪到 15。
-  assert.ok(core.length + coreActions.length <= 16, '常用区保持精简')
+  const qqGroup = G.find((g) => g.title === 'QQ 回复方式')
+  assert.equal(qqGroup?.zone, 'intake', 'QQ 设置只在设置页出现')
+  assert.deepEqual(qqGroup.fields.map((f) => f.path.join('.')), [
+    'qqNaturalGroupEnabled', 'qqNaturalPrivateEnabled', 'qqWebOrdinaryBubbleEnabled',
+  ], 'QQ 独立设置卡只有三个开关')
+  assert.ok(qqGroup.fields.every((f) => f.kind === 'bool' && f.tier === 'core'))
+  assert.ok(core.filter((f) => !qqGroup.fields.includes(f)).length + coreActions.length <= 16, '原常用区保持精简')
   for (const key of ['budgetChars', 'space', 'recentPairs', 'memoryCardEnabled', 'recallMax',
     'moodEnabled', 'moodMode', 'groupDump.enabled', 'groupDump.intervalMinutes', 'weekly.enabled']) {
     assert.ok(core.some((f) => f.path.join('.') === key), `${key} 应该在常用里`)
@@ -444,10 +450,10 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
 // 路径 → 写法的映射是纯函数，直接调，不用模拟点击。
 const { writePath, resetPath, normalizeNumber, GROUPS, writeStateOf } = plugin.__test
 // 2026-11-08：加「眼睛（摄像头）」「定时叫醒（drop_by_at）」两组 ⇒ 13 → 15
-assert.equal(GROUPS.length, 16, '设置区分成 16 个小节')
+assert.equal(GROUPS.length, 17, '新增 QQ 回复方式独立小节')
 assert.equal(new Set(GROUPS.map((g) => g.zone)).size, 4, '四区：现状 / 收 / 叫醒 / 诊断')
 // 2026-11-08：眼睛与定时叫醒也写在记忆库配置里（form = memory）⇒ 11 → 13
-assert.equal(GROUPS.filter((g) => g.form === 'memory').length, 14, '记忆十三组（含「入库取舍」「打分与调试」「自唤醒」「眼睛」「定时叫醒」）')
+assert.equal(GROUPS.filter((g) => g.form === 'memory').length, 15, 'QQ 回复方式由记忆插件配置')
 assert.ok(GROUPS.find((g) => g.title === '注入与空间').fields.some((f) => f.path.join('.') === 'space'), '空间字段落在注入与空间这一组')
 assert.equal(GROUPS.filter((g) => g.form === 'proactive').length, 2, '主动消息两组')
 // 2026-11-08 合并眼睛与叫醒两组，47 → 67（同上）

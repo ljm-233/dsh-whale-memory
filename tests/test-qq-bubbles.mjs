@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {runInNewContext} from 'node:vm'
+let client
+runInNewContext(readFileSync(new URL('../client.js',import.meta.url),'utf8'), {
+  window:{__ModuleLoader__:{load:({factory})=>{client=factory(id=>id==='react'?{createElement(){}}:undefined)}}},
+})
+assert.ok(client)
+const {splitBodyNode,qqInputNode,ordinaryQqNode}=client.__test
+const turn=17,location={kind:'turn',turn:{turn}},input='seeded-qq-input'
+const evt=(type,data)=>({type,data:{turn,...data}})
+const inputEvent={type:'user/message',data:{id:input,source:{kind:'user',rpcId:'qq-11111111-2222-4333-8444-555555555555'}}}
+assert.equal(qqInputNode.match(inputEvent).id,input)
+const src=qqInputNode.start(null,{event:inputEvent})
+assert.equal(src.isQq,true)
+const completed=evt('turn/end',{reason:{kind:'completed'}})
+const origin=(source,matchLoc)=>ordinaryQqNode.start(null,{event:completed,location},
+  {previous:()=>({state:source,matches:[{location:matchLoc}]})})
+assert.equal(origin(src,location).qqOwned,true)
+assert.equal(origin(src,{kind:'turn',turn:{turn:turn-1}}).qqOwned,false)
+assert.equal(origin({isQq:false},location).qqOwned,false)
+assert.equal(ordinaryQqNode.match(evt('turn/end',{reason:{kind:'cancelled'}})),null)
+function project(text) {
+  let state=splitBodyNode.start(null,{event:evt('turn/start',{})})
+  state=splitBodyNode.update({state},{event:evt('assistant/message',{message:{content:[{type:'reasoning'},{type:'text',text}]}}),location})
+  state=splitBodyNode.update({state},{event:completed,location})
+  return splitBodyNode.buildViewNode({key:'k',id:'17',state})
+}
+assert.deepEqual(Array.from(project('甲\n‹分条›\n乙').data.parts),['甲','乙'])
+assert.equal(project('只是普通回复。'),null)
+assert.equal(project('甲\n‹分条›\n[链接](https://example.test)'),null)
+console.log('QQ source, ordinary bubbles, and one-pass split projection passed')

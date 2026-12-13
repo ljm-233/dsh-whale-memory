@@ -175,6 +175,15 @@ window.__ModuleLoader__.load({
             long: '留空不会扫描其他目录。保存后重启 DSH，状态卡会显示实际找到的文件。' },
         ],
       },
+      {
+        zone: 'intake', form: 'memory', title: 'QQ 回复方式',
+        hint: '按会话类型选择分条，显示与发送互不影响。',
+        fields: [
+          { tier: 'core', path: ['qqNaturalGroupEnabled'], label: 'QQ 群聊自然分条', kind: 'bool', desc: '只调整原本会回复的群消息', long: '开：她可自己选气泡数。关：群聊回复照常，不使用自然分条。' },
+          { tier: 'core', path: ['qqNaturalPrivateEnabled'], label: 'QQ 私聊自然分条', kind: 'bool', desc: '只调整已允许的私聊回复', long: '开：她可自己选气泡数。关：私聊回复照常，不使用自然分条。' },
+          { tier: 'core', path: ['qqWebOrdinaryBubbleEnabled'], label: 'QQ 普通回复也显示气泡', kind: 'bool', desc: '群聊和私聊共用，只改 Web 样式', long: '开：普通回复也有气泡。关：只给分条回复显示气泡。' },
+        ],
+      },
       // ───────────── 它现在怎么想我（唯一可写的一组：情绪记账） ─────────────
       {
         zone: 'now',
@@ -1463,7 +1472,206 @@ window.__ModuleLoader__.load({
         peopleBody(data, { openSpk, onToggle: toggle, entriesOf }))
     }
 
+    // Presentation only: do not mark this as a QQ delivery receipt. The QQ
+    // adapter owns sending; this renderer never writes conversation events.
+    const SPLIT_BODY_KIND = 'whale-segmented-final-body'
+    const splitBodyPlain = text => typeof text === 'string' && text === text.trim()
+      && text.length > 0 && text.length <= 420
+      && !/[\u0000-\u001f\u007f\x60*_[\]<>|\\~]|‹\s*分\s*›|(?:https?:\/\/|www\.)/iu.test(text)
+      && !/^(?:[-+#]\s|\d+[.)、]\s*|[一二三四五六七八九十]+、)/u.test(text)
+    const splitBodyFinal = (data, proposed) => {
+      const blocks = data?.message?.content
+      if (!Array.isArray(blocks) || !blocks.every(b => ['text', 'thinking', 'reasoning'].includes(b?.type))) return null
+      const final = blocks.filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
+      const lines = final.split(/\r?\n/u).filter(line => line.trim() !== '')
+      return lines.length === proposed.length && lines.every(splitBodyPlain) ? lines : null
+    }
+    const splitBodyMarker = text => {
+      if (!text.includes('‹分条›')) return null
+      const parts=text.trim().split(/(?:^|\r?\n)[ \t]*‹分条›[ \t]*(?=\r?\n|$)/gu).map(part=>part.trim())
+      return [2,3].includes(parts.length) && parts.every(part=>splitBodyPlain(part) && !part.includes('‹分条›')) ? parts : null
+    }
+    const splitBodyNode = {
+      kind: SPLIT_BODY_KIND, target: 'chat',
+      match: ({type,data}) => {
+        if (!Number.isSafeInteger(data?.turn)) return null
+        if (type === 'turn/start') return { id:String(data.turn), role:'start' }
+        if (['tool/call','tool/result','assistant/message','turn/end'].includes(type))
+          return { id:String(data.turn), role:'update' }
+        return null
+      },
+      start: (_ctx,{event}) => ({ turn:event.data.turn }),
+      update: ({state}, {event,location}) => {
+        if (state.bad) return state
+        const {type,data} = event
+        if (type === 'tool/call') {
+          if (state.lines || (data.name === 'whale_qq_reply_parts' && state.callId)) return {...state,bad:true}
+          if (data.name === 'whale_qq_reply_parts' && typeof data.callId === 'string') return {...state,callId:data.callId}
+        }
+        if (type === 'assistant/message' && !state.callId) {
+          const blocks=data.message?.content
+          if (!Array.isArray(blocks) || !blocks.every(b=>['text','thinking','reasoning'].includes(b?.type))) return state
+          const text=blocks.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim()
+          if (!text) return state
+          const lines=splitBodyMarker(text)
+          return {...state,lines,original:lines?text:null}
+        }
+        if (type === 'tool/result' && !state.callId) return state
+        if (type === 'tool/result' && data.message?.source?.callId === state.callId) {
+          const parts = data.meta?.whaleQqReplyDelivery?.parts
+          if (state.proposed || data.error != null || data.message?.isError !== false
+              || data.meta?.whaleReplyPreview != null || data.meta?.whaleQqReplyDelivery?.v !== 1
+              || !Array.isArray(parts) || ![2,3].includes(parts.length)) return {...state,bad:true}
+          return {...state,proposed:parts}
+        }
+        if (type === 'assistant/message') {
+          if (!data.message?.content?.some(b=>b?.type==='text' && typeof b.text==='string' && b.text.trim()))
+            return state
+          const lines = state.proposed && splitBodyFinal(data,state.proposed)
+          return {...state, lines, bad:!lines}
+        }
+        if (type === 'turn/end') return {...state,complete:data.reason?.kind==='completed',anchorSeq:event.seq,location}
+        return state
+      },
+      buildViewNode: ({key,id,state}) => {
+        if (!state?.complete || state.bad || !state.lines || !state.location) return null
+        return {key,id,kind:SPLIT_BODY_KIND,target:'chat',anchorSeq:state.anchorSeq,
+          location:state.location,visibility:'visible',groupTree:'turn',data:{turn:state.turn,parts:state.lines,original:state.original}}
+      },
+    }
+    const compactBody = text => text.replace(/\s+/gu,'')
+    // RC.1 doesn't expose a replace-only assistant text slot. Match one
+    // exact visible plain-text body in the same ChatView and turn, otherwise
+    // leave the original as-is. Cleanup restores the native body on unmount.
+    const matchSplitBody = (anchor, data) => {
+      const chat = anchor?.closest('[data-conversation-overscroll]')
+      if (!chat || !Number.isSafeInteger(data?.turn) || !data.parts?.every(splitBodyPlain)) return null
+      const candidates = chat.querySelectorAll('[data-chat-flow-kind="assistant-step"][data-chat-turn="'+data.turn+'"] [data-text-interaction-source]')
+      const wanted = compactBody(data.original ?? data.parts.join(''))
+      const hits = [...candidates].filter(body => !body.closest('[data-turn-process-inline],[data-chat-group-part="reasoning"]')
+        && compactBody(body.textContent || '') === wanted)
+      return hits.length === 1 ? hits[0] : null
+    }
+    const SplitFinalBody = ({node}) => {
+      const mount = React.useRef(null)
+      const [show,setShow] = React.useState(false)
+      const data = node?.data
+      React.useLayoutEffect(() => {
+        let body, prior, frame
+        const restore = () => {
+          if (body?.style.getPropertyValue('display') === 'none'
+            && body.style.getPropertyPriority('display') === 'important') {
+            if (prior.value) body.style.setProperty('display',prior.value,prior.priority)
+            else body.style.removeProperty('display')
+          }
+          body = undefined
+        }
+        const paint = () => {
+          const next = matchSplitBody(mount.current,data)
+          if (next === body && next) return
+          restore()
+          if (next) {
+            body=next
+            prior={value:body.style.getPropertyValue('display'),priority:body.style.getPropertyPriority('display')}
+            body.style.setProperty('display','none','important')
+          }
+          setShow(Boolean(body))
+        }
+        paint()
+        if (!body) frame = requestAnimationFrame(paint)
+        return () => { if (frame !== undefined) cancelAnimationFrame(frame); restore() }
+      }, [data])
+      return h('section',{ref:mount,'aria-label':'分条正文','data-whale-final-body-count':show?String(data.parts.length):undefined,
+        style:show?{display:'grid',gap:8,margin:'8px 0 12px'}:undefined},
+        ...(show?data.parts.map((part,index)=>h('div',{key:index,'data-whale-final-body-part':String(index+1),
+          style:{width:'fit-content',maxWidth:'100%',whiteSpace:'pre-wrap',overflowWrap:'anywhere',padding:'8px 12px',
+            background:'color-mix(in srgb, currentColor 7%, transparent)',borderRadius:12}},part)):[]))
+    }
+    const QQ_INPUT_KIND = 'whale-qq-input-channel'
+    const QQ_ORDINARY_KIND = 'whale-qq-ordinary-bubble'
+    const safeTurnOf = location => ['turn','step'].includes(location?.kind) ? location.turn?.turn : undefined
+    const qqInputNode = {
+      kind: QQ_INPUT_KIND,
+      match: ({type,data}) => type === 'user/message' && data?.source?.kind === 'user' && typeof data.id === 'string'
+        ? {id:data.id,role:'start'} : null,
+      start: (_context,{event}) => ({
+        isQq: /^qq-[0-9a-f-]{36}$/iu.test(event.data.source.rpcId ?? ''),
+      }),
+      update: ({state}) => state,
+    }
+    const ordinaryQqNode = {
+      kind: QQ_ORDINARY_KIND,target:'chat',
+      match: ({type,data}) => type === 'turn/end' && data?.reason?.kind === 'completed'
+          && Number.isSafeInteger(data?.turn) ? {id:String(data.turn),role:'start'} : null,
+      start: (_context,{event,location},reader) => {
+        const previous=reader.previous(QQ_INPUT_KIND)
+        const turn=event.data.turn
+        return {turn,location,anchorSeq:event.seq,qqOwned:previous?.state?.isQq === true
+          && safeTurnOf(previous.matches[0]?.location)===turn}
+      },
+      update: ({state})=>state,
+      buildViewNode: ({key,id,state}) => state?.qqOwned && state.location
+        ? {key,id,kind:QQ_ORDINARY_KIND,target:'chat',anchorSeq:state.anchorSeq,location:state.location,
+            visibility:'visible',groupTree:'turn',data:{turn:state.turn}}
+        : null,
+    }
+    const qqOrdinaryStyle = '[data-chat-flow-kind="whale-qq-ordinary-bubble"]{display:contents}[data-whale-qq-ordinary-bubble]{width:fit-content;max-width:100%;box-sizing:border-box;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,currentColor 7%,transparent);overflow-wrap:anywhere;}'
+    const makeOrdinaryQqBubble = (getForm) => function OrdinaryQqBubble({node}) {
+      const anchor = React.useRef(null)
+      const form = getForm() ?? NULL_FORM
+      const on = React.useSyncExternalStore(
+        cb=>form.subscribe(cb),
+        ()=>form.getSnapshot()?.value?.qqWebOrdinaryBubbleEnabled===true,
+        ()=>false,
+      )
+      const turn = node?.data?.turn
+      React.useLayoutEffect(() => {
+        if (!on || !Number.isSafeInteger(turn)) return undefined
+        const chat = anchor.current?.closest('[data-conversation-overscroll]')
+        if (!chat) return undefined
+        const selected = new Set()
+        const apply = () => {
+          const rows = chat.querySelectorAll('[data-chat-flow-kind="assistant-step"][data-chat-turn="'+turn+'"]')
+          const last = [...rows].reverse().find(row=>row.dataset.chatGroupPart!=='reasoning'
+            && [...row.querySelectorAll('[data-text-interaction-source]')]
+              .some(body=>!body.closest('[data-turn-process-inline]') && body.textContent.trim()))
+          if (!last) return
+          for (const body of last.querySelectorAll('[data-text-interaction-source]')) {
+            if (!body.textContent.trim() || body.closest('[data-turn-process-inline]')) continue
+            if (body.style.getPropertyValue('display') === 'none') continue
+            body.setAttribute('data-whale-qq-ordinary-bubble','')
+            selected.add(body)
+          }
+        }
+        apply()
+        const frame=requestAnimationFrame(apply)
+        return () => {
+          cancelAnimationFrame(frame)
+          for (const body of selected) body.removeAttribute('data-whale-qq-ordinary-bubble')
+        }
+      }, [on,turn])
+      return h('span',{ref:anchor,hidden:true,'aria-hidden':true})
+    }
     const apply = (ctx) => {
+      ctx.inject?.(['slots','uiConversation','configForms'], scope => {
+        if (typeof scope.uiConversation?.events?.register !== 'function') return
+        scope.uiConversation.events.register(splitBodyNode)
+        scope.slots.inject('conversation.chat.node', () => scope.slots.register(
+          {name:'conversation.chat.node',key:SPLIT_BODY_KIND}, SplitFinalBody))
+        scope.uiConversation.events.register(qqInputNode)
+        scope.uiConversation.events.register(ordinaryQqNode)
+        const RenderOrdinary = makeOrdinaryQqBubble(() => formOf(NS))
+        scope.slots.inject('conversation.chat.node', () => scope.slots.register(
+          {name:'conversation.chat.node',key:QQ_ORDINARY_KIND}, RenderOrdinary))
+        scope.effect?.(() => {
+          if (typeof document === 'undefined') return
+          const style=document.createElement('style')
+          style.textContent=qqOrdinaryStyle
+          document.head.append(style)
+          return () => style.remove()
+        },'QQ ordinary reply bubbles')
+      })
+
       const primitives = (() => {
         try {
           return require('@deepseek-ai/dsh-client-ui-primitives')
@@ -2813,6 +3021,7 @@ window.__ModuleLoader__.load({
     exports.inject = ['slots']
     /** 纯函数，自检直接调，不用起浏览器。 */
     exports.__test = {
+      splitBodyNode, splitBodyFinal, matchSplitBody, qqInputNode, ordinaryQqNode,
       pick, writePath, resetPath, normalizeNumber, GROUPS, ZONES, ACTIONS, statusChipsOf, effectiveContextOf, writeStateOf,
       // 页签：地址栏/localStorage 两条路子都是纯函数，测试里直接调，不用起浏览器。
       TAB_KEY, parseTabHash, tabOf,
