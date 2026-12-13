@@ -1,0 +1,632 @@
+diff --git a/src/gateway/bootstrap.ts b/src/gateway/bootstrap.ts
+index 96eb4d3..135633d 100644
+--- a/src/gateway/bootstrap.ts
++++ b/src/gateway/bootstrap.ts
+@@ -12,8 +12,9 @@ import { handleInbound, createOutboundHandler, createTurnTracker } from '../tran
+ import { QqInputRegistry, inputOriginTtlMs } from '../transport/qq-input-origin.ts';
+ import { parseStreamFrame } from '../transport/events.ts';
+ import { ReplyLimiter } from '../transport/reply-limiter.ts';
++import type { ShapePolicy } from '../transport/whale-shape.ts';
+ import { cacheMsgId, cacheEventId } from '../transport/msgid-cache.ts';
+-import { resolveReplyTarget, sendResolvedMarkdown } from '../transport/reply-target.ts';
++import { resolveReplyTarget, sendResolvedMarkdown, sendPassiveParts } from '../transport/reply-target.ts';
+ import type { ToolsRegistryLike } from '../transport/tool-presenter.ts';
+ import type { QQBotSender } from '../transport/outbound-buffer.ts';
+ import { QuestionChannel } from '../features/question-channel.ts';
+@@ -59,7 +60,15 @@ export async function bootstrapGateway(
+   /** 连接状态持有者：由 fiber 创建并同时交给 bind 端点回显 */
+   connection?: ConnectionStatus,
+ ): Promise<void> {
+-  const manager = new SessionManager(ctx, agents, config, logger);
++  const shapeEnabled: ShapePolicy = scope => {
++    try {
++      const policy = (ctx as unknown as { get(name: string): unknown }).get('whaleQqReplyPolicy') as { enabled(scope: ChatScope): boolean } | undefined;
++      return policy?.enabled(scope) === true;
++    } catch {
++      return false;
++    }
++  };
++  const manager = new SessionManager(ctx, agents, config, logger, shapeEnabled);
+ 
+   manager.accountAccess = new AccountAccessService(config, logger);
+   // 配置端点：配置读写 + 配置页候选数据（命令清单、模型/预设）
+@@ -104,7 +113,7 @@ export async function bootstrapGateway(
+     if (config.debug) {
+       logger.debug(`← message (post-middleware): ${JSON.stringify(msg, null, 2).slice(0, 500)}`);
+     }
+-    await handleInbound(mCtx, manager, config, logger, qqInputs);
++    await handleInbound(mCtx, manager, config, logger, qqInputs, shapeEnabled);
+   });
+ 
+   // ── 出站：dsh session/event → QQ 消息 ──
+@@ -121,6 +130,8 @@ export async function bootstrapGateway(
+   const replyLimiter = new ReplyLimiter({ limit: 4 });
+   const sender: QQBotSender = {
+     sendMarkdown: (target, content, opts) => sendResolvedMarkdown(bot, resolveReplyTarget(target, replyLimiter, true), content, opts),
++    sendReplyParts: (target, parts) =>
++      sendPassiveParts(bot, replyLimiter, target, parts, shapeEnabled),
+     openStream: (target) => bot.openStream({
+       target: {
+         scope: target.scope,
+@@ -144,7 +155,7 @@ export async function bootstrapGateway(
+   const deliverablesDeliverer = new DeliverablesDeliverer(sender, mediaSender, config, logger);
+ 
+   const outbound = createOutboundHandler(
+-    manager, sender, config, logger, toolsRegistry, deliverablesDeliverer, turnTracker,
++    manager, sender, config, logger, toolsRegistry, deliverablesDeliverer, turnTracker, shapeEnabled,
+   );
+   // session/event 按会话作用域派发。根作用域监听不带 global 收不到
+   // 桌面恢复出来的 agent，主动回合的 user/message 会直接丢。
+diff --git a/src/session/session-manager.ts b/src/session/session-manager.ts
+index 9ea2b4f..4b0ff07 100644
+--- a/src/session/session-manager.ts
++++ b/src/session/session-manager.ts
+@@ -1,3 +1,4 @@
++import { shapeGuidance, type ShapePolicy } from '../transport/whale-shape.ts';
+ import { installQQPrompt, type QQPromptHandle } from '../prompt/install.ts';
+ /**
+  * SessionManager — 管理 QQ peer → dsh Agent 的映射和生命周期
+@@ -132,6 +133,7 @@ export class SessionManager {
+     agents: DshAgentRegistry,
+     config: ImQQBotConfig,
+     logger: Logger,
++    private readonly shapeEnabled?: ShapePolicy,
+   ) {
+     this.ctx = ctx;
+     this.agents = agents;
+@@ -210,6 +212,9 @@ export class SessionManager {
+       this.promptHandles.set(agent, installQQPrompt(agent.ctx, {
+         scope,
+         personaCard: () => '',
++        turnContext: () => this.shapeEnabled?.(scope)
++          ? { turnMetaText: '仅当消息来自 QQ 且是普通聊天时：' + shapeGuidance('auto'), backgroundText: '' }
++          : undefined,
+         extraPrompts: () => ({ group: this.config.groupPrompt, direct: this.config.directPrompt }),
+       }));
+     } catch (err) {
+diff --git a/src/transport/inbound.test.ts b/src/transport/inbound.test.ts
+index 8a62563..3f7d2fa 100644
+--- a/src/transport/inbound.test.ts
++++ b/src/transport/inbound.test.ts
+@@ -119,3 +119,16 @@ describe('handleInbound 消息处理方式分派', () => {
+     expect(agent.whenIdle).not.toHaveBeenCalled();
+   });
+ });
++
++it('tags QQ origin for Web without altering user text, and registers the original route', async () => {
++  const agent = makeAgent('idle');
++  const inbound = makeCtx('分成两条消息：晚安');
++  const register = vi.fn();
++  await handleInbound(inbound, makeManager(agent), makeConfig('queue'), logger, { register } as unknown as QqInputRegistry, () => true);
++  const [[message]] = vi.mocked(agent.followup).mock.calls as [[{ id: string; source: { kind: string; rpcId: string }; content: { text: string }[] }]];
++  expect(message.source).toMatchObject({ kind: 'user', rpcId: expect.stringMatching(/^qq-[0-9a-f-]{36}$/i) });
++  expect(message.content).toEqual([{ type: 'text', text: '分成两条消息：晚安' }]);
++  expect(register).toHaveBeenCalledExactlyOnceWith(message.id, {
++    mode: 2, target: { scope: 'c2c', targetId: 'U1', msgId: 'm1' },
++  });
++});
+diff --git a/src/transport/inbound.ts b/src/transport/inbound.ts
+index 7533799..f715b42 100644
+--- a/src/transport/inbound.ts
++++ b/src/transport/inbound.ts
+@@ -8,6 +8,8 @@
+  * - Layer 4: dynamicCtx（媒体元数据）
+  * - Layer 5: agentBody（history + base 拼合）
+  */
++import { randomUUID } from 'node:crypto';
++import { shapeMode, type ShapePolicy } from './whale-shape.ts';
+ import type { ContentBlock } from '@deepseek-ai/dsh-llm';
+ import { createUserMessage } from '@deepseek-ai/dsh-llm';
+ import { classifySessionError } from '../session/errors.ts';
+@@ -112,6 +114,7 @@ export async function handleInbound(
+   config: ImQQBotConfig,
+   logger: Logger,
+   inputs: QqInputRegistry,
++  shapeEnabled?: ShapePolicy,
+ ): Promise<void> {
+   const msg = ctx.message as unknown as ProcessedMessage;
+   const mwState = ctx.state as MiddlewareState;
+@@ -158,17 +161,19 @@ export async function handleInbound(
+   // ── 构建 UserMessage → followup / steer ──
+   const content: ContentBlock[] = [{ type: 'text' as const, text: agentBody }];
+ 
++  const interject = config.messageHandlingMode === 'interrupt' && record.agent.status === 'running';
++  const mode = !interject && replyTarget.msgId && !msg.attachments?.length && !mwState.quote?.attachments?.length
++    && !mwState.downloadedQuoteFiles?.length && shapeEnabled?.(scope) ? shapeMode(msg.content ?? '') : undefined;
++  const source = { kind: 'user' as const, ...(shapeEnabled ? { rpcId: 'qq-' + randomUUID() } : {}) };
+   const message = createUserMessage({
+     content,
+-    source: { kind: 'user' as const },
++    source,
+   });
+ 
+   // 按宿主保证跨边界不变的 Message.id 登记 QQ 入站，出站据此认领回合归属
+   //（不在 source 上写非契约字段，也不在 SessionRecord 上抢标记）。
+-  inputs.register(String(message.id));
+-
+-  // 插话模式且任务运行中 → steer 补充到当前任务；否则 followup 开新任务
+-  const interject = config.messageHandlingMode === 'interrupt' && record.agent.status === 'running';
++  if (mode !== undefined) inputs.register(String(message.id), { target: replyTarget, mode });
++  else inputs.register(String(message.id));
+ 
+   // 群消息计入上下文后清空历史缓存（避免下次 @ 时重复组包）
+   if (scope === 'group') {
+diff --git a/src/transport/outbound-buffer.ts b/src/transport/outbound-buffer.ts
+index 4189552..8147ca6 100644
+--- a/src/transport/outbound-buffer.ts
++++ b/src/transport/outbound-buffer.ts
+@@ -21,6 +21,7 @@ export interface StreamSessionLike {
+ /** QQ Bot 发送接口 */
+ export interface QQBotSender {
+   sendMarkdown(target: ReplyTarget, content: string, opts?: { keyboard?: InlineKeyboard }): Promise<unknown>;
++  sendReplyParts?(target: ReplyTarget, parts: readonly string[]): Promise<boolean>;
+   openStream(target: ReplyTarget): StreamSessionLike;
+ }
+ 
+diff --git a/src/transport/outbound.ts b/src/transport/outbound.ts
+index 4e2b6f5..9a05e70 100644
+--- a/src/transport/outbound.ts
++++ b/src/transport/outbound.ts
+@@ -4,6 +4,7 @@
+  * 采用路由器模式：OutboundRouter 持有会话级状态（文本缓冲、工具调用记录），
+  * 事件解析归一化在 events.ts，路由按事件类型分发到私有方法。
+  */
++import { plainReply, shapeParts, type ShapeInput, type ShapePolicy } from './whale-shape.ts';
+ import type { SessionManager, SessionRecord } from '../session/index.ts';
+ import type { ImQQBotConfig } from '../config.ts';
+ import type { Logger, ReplyTarget } from '../types.ts';
+@@ -63,6 +64,8 @@ const SILENT_TURN_ERROR_CODES = new Set(['STREAM_CLOSED']);
+  * 回合归属与投递目标委托给 TurnTracker（与提问/审批/发文件共享）。
+  */
+ class OutboundRouter {
++  private readonly shaped = new Map<string, { input: ShapeInput; texts: string[]; plain: boolean }>();
++  private readonly ended = new Map<string, number>();
+   private readonly buffers = new Map<string, OutboundBuffer>();
+   private readonly toolCalls = new Map<string, ToolCallRecord>();
+   private readonly streamAttempts = new Map<string, string>();
+@@ -91,6 +94,7 @@ class OutboundRouter {
+     tracker: TurnTracker,
+     toolsRegistry: ToolsRegistryLike | undefined,
+     deliverer?: DeliverablesDelivererLike,
++    private readonly shapeEnabled?: ShapePolicy,
+   ) {
+     this.manager = manager;
+     this.bot = bot;
+@@ -104,12 +108,18 @@ class OutboundRouter {
+   /** 事件分发入口 */
+   public route(session: SessionLike, raw: RawSessionEvent): void {
+     const sessionId = session.header.id;
++    const ended = this.ended.get(sessionId);
++    const turnNumber = eventTurn(raw.data);
++    if (ended !== undefined && turnNumber !== undefined && turnNumber <= ended) return;
+     if (raw.type === 'turn/start') {
+       if (this.tracker.begin(sessionId, eventTurn(raw.data))) this.resetTurnState(sessionId);
+       return;
+     }
+     if (raw.type === 'user/message') {
+       this.tracker.note(sessionId, raw.data);
++      const input = this.tracker.shapeFor(sessionId);
++      if (input && this.bot.sendReplyParts && !this.shaped.has(sessionId) && !this.buffers.has(sessionId))
++        this.shaped.set(sessionId, { input, texts: [], plain: true });
+       return;
+     }
+     if (!this.tracker.isCurrent(sessionId, raw.type, eventTurn(raw.data))) return;
+@@ -119,13 +129,25 @@ class OutboundRouter {
+ 
+     const plan = this.tracker.planFor(sessionId);
+     if (event.type === 'turn/end') {
++      const turn = eventTurn(raw.data);
++      if (this.shaped.has(sessionId) && turn !== undefined) {
++        this.ended.delete(sessionId);
++        this.ended.set(sessionId, turn);
++        if (this.ended.size > 2048) {
++          const oldest = this.ended.keys().next().value;
++          if (oldest !== undefined) this.ended.delete(oldest);
++        }
++      }
++      const origin = this.tracker.shapeFor(sessionId);
+       this.tracker.end(sessionId);
+-      this.finishTurn(sessionId, event, plan);
++      this.finishTurn(sessionId, event, plan, origin);
+       return;
+     }
+     if (plan === undefined) return;
+ 
+     const record = this.manager.findBySessionId(sessionId);
++    const shaped = this.shaped.get(sessionId);
++    if (shaped && ['tool/call', 'deliverables/presented'].includes(event.type)) shaped.plain = false;
+     switch (event.type) {
+       case 'assistant/chunk':
+         this.appendChunk(sessionId, plan, event.text);
+@@ -156,6 +178,7 @@ class OutboundRouter {
+    * attempt 的尾巴混进新内容。
+    */
+   public routeStreamFrame(agentId: string, delta: StreamDelta): void {
++    if (this.shaped.has(agentId) || (this.ended.has(agentId) && !this.tracker.hasTurn(agentId))) return;
+     if (delta.kind === 'attempt-start') {
+       this.streamAttempts.set(agentId, delta.attemptId);
+       this.buffers.get(agentId)?.reset();
+@@ -183,6 +206,7 @@ class OutboundRouter {
+ 
+   /** 获取或创建会话 buffer 并追加增量。目标在创建时拍下，本回合内不再改。 */
+   private appendChunk(sessionId: string, plan: DeliveryPlan, text: string): void {
++    if (this.shaped.has(sessionId)) return;
+     let buffer = this.buffers.get(sessionId);
+     if (buffer === undefined) {
+       buffer = new OutboundBuffer(
+@@ -207,6 +231,7 @@ class OutboundRouter {
+ 
+   /** 新回合开始：丢弃上一轮残留的出站状态 */
+   private resetTurnState(sessionId: string): void {
++    this.shaped.delete(sessionId);
+     this.buffers.get(sessionId)?.cancel();
+     this.buffers.delete(sessionId);
+     this.streamAttempts.delete(sessionId);
+@@ -216,6 +241,16 @@ class OutboundRouter {
+ 
+   /** 完整 assistant 消息：有流式 buffer 则 flush，否则直接发送文本块 */
+   private onMessage(sessionId: string, plan: DeliveryPlan, event: MessageEvent): void {
++    const hold = this.shaped.get(sessionId);
++    if (hold) {
++      const text = event.content.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n').trim();
++      if (text) {
++        // Once more than one visible draft exists, only the newest is final.
++        hold.plain &&= hold.texts.length === 0 && event.content.every(b => ['text','thinking','reasoning'].includes(b.type));
++        hold.texts = [text];
++      }
++      return;
++    }
+     const buffer = this.buffers.get(sessionId);
+     if (buffer !== undefined && buffer.text.trim()) {
+       this.trackText(sessionId, buffer.flush());
+@@ -283,8 +318,10 @@ class OutboundRouter {
+    * 轮次结束：文本先送达、再投递交付文件、最后清理状态，异常结束时告知用户。
+    * 外层轮次失败不撤销已完成的声明（宿主契约），故失败轮的文件仍投递。
+    */
+-  private finishTurn(sessionId: string, event: TurnEndEvent, plan: DeliveryPlan | undefined): void {
++  private finishTurn(sessionId: string, event: TurnEndEvent, plan: DeliveryPlan | undefined, origin?: ShapeInput): void {
+     const buffer = this.buffers.get(sessionId);
++    const hold = this.shaped.get(sessionId);
++    this.shaped.delete(sessionId);
+     // 文本 flush 可等待，保证回复先于交付文件到达用户
+     let flushTask: Promise<void> = Promise.resolve();
+     if (buffer !== undefined) {
+@@ -309,6 +346,20 @@ class OutboundRouter {
+     const archived = failure?.code === 'TURN_BLOCKED' && this.sessionArchived(sessionId);
+     void (async () => {
+       await Promise.all([flushTask, pending]);
++      if (hold && event.reason.kind === 'completed' && origin === hold.input && plan && !plan.proactive
++        && origin.target.scope === plan.target.scope && origin.target.targetId === plan.target.targetId
++        && origin.target.msgId === plan.target.msgId && hold.texts[0]) {
++        const body = hold.texts[0];
++        const parts = hold.plain && this.shapeEnabled?.(origin.target.scope)
++          ? shapeParts(body, origin.mode, this.config.textChunkLimit) : undefined;
++        try {
++          if (!parts || !await this.bot.sendReplyParts?.(origin.target, parts)) {
++            await this.send(origin.target, plainReply(body), 'sendMarkdown');
++          }
++        } catch {
++          this.logger.error('im-qqbot: split delivery stopped after transport failure');
++        }
++      }
+       if (plan !== undefined && failure !== undefined && !SILENT_TURN_ERROR_CODES.has(failure.code)) {
+         await this.send(plan.target, turnFailureNotice(failure, archived), 'sendTurnEndError');
+       }
+@@ -388,9 +439,10 @@ export function createOutboundHandler(
+   toolsRegistry?: ToolsRegistryLike,
+   deliverer?: DeliverablesDelivererLike,
+   tracker?: TurnTracker,
++  shapeEnabled?: ShapePolicy,
+ ): OutboundHandlers {
+   const turns = tracker ?? createTurnTracker(manager, config, logger);
+-  const router = new OutboundRouter(manager, bot, config, logger, turns, toolsRegistry, deliverer);
++  const router = new OutboundRouter(manager, bot, config, logger, turns, toolsRegistry, deliverer, shapeEnabled);
+   return {
+     routeSessionEvent: (session, event) => router.route(session, event),
+     routeStreamFrame: (agentId, delta) => router.routeStreamFrame(agentId, delta),
+diff --git a/src/transport/qq-input-origin.ts b/src/transport/qq-input-origin.ts
+index 44f0598..9ba5c46 100644
+--- a/src/transport/qq-input-origin.ts
++++ b/src/transport/qq-input-origin.ts
+@@ -10,6 +10,8 @@
+  * - TTL 与条数上限只是兜底，防止丢失 turn/end 时无界增长。
+  */
+ 
++import type { ShapeInput } from './whale-shape.ts';
++
+ /** 兜底 TTL 下限：至少覆盖一次默认处理超时 */
+ const MIN_TTL_MS = 30 * 60 * 1000;
+ /** TTL 相对处理超时的倍数：排队 + 处理都要覆盖到 */
+@@ -32,7 +34,7 @@ export function inputOriginTtlMs(processingTimeoutMs: number): number {
+ }
+ 
+ export class QqInputRegistry {
+-  private readonly entries = new Map<string, number>();
++  private readonly entries = new Map<string, { expires: number; shape?: ShapeInput }>();
+   private readonly ttlMs: number;
+   private readonly maxEntries: number;
+   private readonly now: () => number;
+@@ -44,10 +46,10 @@ export class QqInputRegistry {
+   }
+ 
+   /** 登记一条本插件入站的消息 id */
+-  public register(messageId: string): void {
++  public register(messageId: string, shape?: ShapeInput): void {
+     this.prune();
+     this.entries.delete(messageId);
+-    this.entries.set(messageId, this.now() + this.ttlMs);
++    this.entries.set(messageId, { expires: this.now() + this.ttlMs, shape });
+     this.evictOverflow();
+   }
+ 
+@@ -56,11 +58,15 @@ export class QqInputRegistry {
+     if (!messageId) return false;
+     const expiresAt = this.entries.get(messageId);
+     if (expiresAt === undefined) return false;
+-    if (expiresAt > this.now()) return true;
++    if (expiresAt.expires > this.now()) return true;
+     this.entries.delete(messageId);
+     return false;
+   }
+ 
++  public shape(messageId: string): ShapeInput | undefined {
++    return this.has(messageId) ? this.entries.get(messageId)?.shape : undefined;
++  }
++
+   /** 回合结束后释放登记 */
+   public release(messageId: string): void {
+     this.entries.delete(messageId);
+@@ -73,7 +79,7 @@ export class QqInputRegistry {
+   private prune(): void {
+     const now = this.now();
+     for (const [id, expiresAt] of this.entries) {
+-      if (expiresAt <= now) this.entries.delete(id);
++      if (expiresAt.expires <= now) this.entries.delete(id);
+     }
+   }
+ 
+diff --git a/src/transport/reply-target.ts b/src/transport/reply-target.ts
+index 2aa9f5d..f86df3e 100644
+--- a/src/transport/reply-target.ts
++++ b/src/transport/reply-target.ts
+@@ -80,3 +80,25 @@ export function sendResolvedMarkdown(
+   }
+   return bot.sendMarkdown(target, content, opts);
+ }
++
++/** Reply only to this native message. A partial/uncertain send never falls back. */
++export async function sendPassiveParts(
++  bot: Pick<QQBot, 'sendMarkdown'>,
++  limiter: ReplyLimiter,
++  target: ReplyTarget,
++  parts: readonly string[],
++  enabled: (scope: ReplyTarget['scope']) => boolean,
++): Promise<boolean> {
++  const id = target.msgId;
++  if (!id || target.forceProactive || ![2, 3].includes(parts.length)) return false;
++  const isLive = () => enabled(target.scope)
++    && getCachedReplyIds(target.scope, target.targetId).some(entry => entry.kind === 'msg' && entry.id === id);
++  if (!isLive() || limiter.checkLimit(id).remaining < parts.length) return false;
++  // Reserve the entire batch before its first await so other senders cannot take its slots.
++  for (let i = 0; i < parts.length; i++) limiter.record(id);
++  for (const [index, part] of parts.entries()) {
++    if (!isLive()) return index > 0;
++    await bot.sendMarkdown({ scope: target.scope, targetId: target.targetId, msgId: id }, part);
++  }
++  return true;
++}
+diff --git a/src/transport/turn-tracker.ts b/src/transport/turn-tracker.ts
+index 1a5e2f7..1a4b5a1 100644
+--- a/src/transport/turn-tracker.ts
++++ b/src/transport/turn-tracker.ts
+@@ -8,6 +8,7 @@
+  * 只跟踪 QQ 会话：session/event 是全局监听，桌面/web 会话的回合在
+  * turn/start 时即被过滤，不进入状态表。
+  */
++import type { ShapeInput } from './whale-shape.ts';
+ import type { ExternalTurnDelivery } from '../config.ts';
+ import type { Logger, ReplyTarget } from '../types.ts';
+ import type { QqInputRegistry } from './qq-input-origin.ts';
+@@ -46,6 +47,7 @@ interface TrackedTurn {
+   state: TurnDeliveryState;
+   /** 本回合认领的 QQ 入站消息 id，回合结束时释放登记 */
+   inputs: Set<string>;
++  sawExternal?: boolean;
+ }
+ 
+ /** user/message 事件数据（宿主契约：data 即 UserMessage；兼容 { message } 包裹形态） */
+@@ -97,7 +99,9 @@ export class TurnTracker implements DeliveryTargetResolver {
+     if (qqOwned && messageId !== undefined) tracked.inputs.add(messageId);
+ 
+     const before = deliveryMode(tracked.state);
+-    noteTurnInput(tracked.state, classifyTurnInput(source, qqOwned));
++    const origin = classifyTurnInput(source, qqOwned);
++    tracked.sawExternal ||= origin === 'external';
++    noteTurnInput(tracked.state, origin);
+     if (before === 'proactive' || deliveryMode(tracked.state) !== 'proactive') return;
+ 
+     const plan = this.planFor(sessionId);
+@@ -148,6 +152,17 @@ export class TurnTracker implements DeliveryTargetResolver {
+     };
+   }
+ 
++  public hasTurn(sessionId: string): boolean {
++    return this.turns.has(sessionId);
++  }
++
++  public shapeFor(sessionId: string): ShapeInput | undefined {
++    const turn = this.turns.get(sessionId);
++    if (!turn || turn.sawExternal || turn.inputs.size !== 1 || turn.state.origin !== 'qq') return undefined;
++    const id = turn.inputs.values().next().value;
++    return id === undefined ? undefined : this.inputs.shape(id);
++  }
++
+   public targetFor(sessionId: string): ReplyTarget | undefined {
+     return this.planFor(sessionId)?.target;
+   }
+diff --git a/src/transport/whale-shape.test.ts b/src/transport/whale-shape.test.ts
+new file mode 100644
+index 0000000..1531197
+--- /dev/null
++++ b/src/transport/whale-shape.test.ts
+@@ -0,0 +1,121 @@
++import { describe, expect, it, vi } from 'vitest';
++import { createOutboundHandler, createTurnTracker } from './outbound.ts';
++import { QqInputRegistry } from './qq-input-origin.ts';
++import { shapeMode, shapeParts } from './whale-shape.ts';
++import type { SessionManager } from '../session/index.ts';
++import type { ImQQBotConfig } from '../config.ts';
++import type { ChatScope, Logger } from '../types.ts';
++
++const split = '先放松一下\n‹分条›\n晚安';
++function harness(scope: ChatScope, mode: 2 | 3 | 'auto' = 'auto') {
++  const target = { scope, targetId: 'synthetic-peer', msgId: 'synthetic-message' };
++  const record = { replyTarget: target };
++  const manager = { findBySessionId: () => record } as unknown as SessionManager;
++  const config = { streaming: true, textChunkLimit: 420 } as ImQQBotConfig;
++  const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as Logger;
++  const bot = {
++    sendMarkdown: vi.fn(async () => undefined),
++    sendReplyParts: vi.fn(async () => true),
++    openStream: vi.fn(() => ({ update: vi.fn(), complete: vi.fn() })),
++  };
++  const inputs = new QqInputRegistry();
++  inputs.register('synthetic-inbound-id', { target, mode });
++  const tracker = createTurnTracker(manager, config, logger, inputs);
++  const policy = vi.fn(() => true);
++  const handler = createOutboundHandler(manager, bot, config, logger, undefined, undefined, tracker, policy);
++  const session = { header: { id: 'synthetic-session' } };
++  const route = (type: string, data: Record<string, unknown> = {}) =>
++    handler.routeSessionEvent(session, { type, data: { turn: 1, ...data } });
++  const start = () => {
++    route('turn/start');
++    route('user/message', { id: 'synthetic-inbound-id', source: { kind: 'user' } });
++  };
++  const body = (text: string) => route('assistant/message', {
++    message: { content: [{ type: 'reasoning', text: 'private' }, { type: 'text', text }] },
++  });
++  const end = async (kind = 'completed') => {
++    route('turn/end', { reason: { kind } });
++    await new Promise(resolve => setTimeout(resolve, 0));
++  };
++  return { bot, policy, record, target, route, start, body, end, handler };
++}
++
++describe('0.5.6 native QQ reply shaping', () => {
++  it.each(['group', 'c2c'] as const)('%s sends exactly the final two parts once', async scope => {
++    const h = harness(scope);
++    h.start();
++    h.handler.routeStreamFrame('synthetic-session', { kind: 'text-delta', attemptId: 'guess', text: 'draft' });
++    h.body(split);
++    expect(h.bot.sendReplyParts).not.toHaveBeenCalled();
++    await h.end();
++    h.start(); h.body(split); await h.end();
++    expect(h.bot.openStream).not.toHaveBeenCalled();
++    expect(h.bot.sendMarkdown).not.toHaveBeenCalled();
++    expect(h.bot.sendReplyParts).toHaveBeenCalledExactlyOnceWith(h.target, ['先放松一下', '晚安']);
++  });
++  it('ordinary answer stays a single message', async () => {
++    const h = harness('c2c');
++    h.start(); h.body('晚安'); await h.end();
++    expect(h.bot.sendMarkdown).toHaveBeenCalledExactlyOnceWith(h.target, '晚安');
++  });
++  it('revocation or incompatible count falls back without a marker', async () => {
++    for (const mode of ['auto', 3] as const) {
++      const h = harness('group', mode);
++      h.start(); h.body(split);
++      if (mode === 'auto') h.policy.mockReturnValue(false);
++      await h.end();
++      expect(h.bot.sendReplyParts).not.toHaveBeenCalled();
++      expect(h.bot.sendMarkdown).toHaveBeenCalledExactlyOnceWith(h.target, '先放松一下\n\n晚安');
++    }
++  });
++  it('no split or fallback after transport uncertainty', async () => {
++    const h = harness('group');
++    h.bot.sendReplyParts.mockRejectedValueOnce(new Error('unknown outcome'));
++    h.start(); h.body(split); await h.end(); await h.end();
++    expect(h.bot.sendReplyParts).toHaveBeenCalledTimes(1);
++    expect(h.bot.sendMarkdown).not.toHaveBeenCalled();
++  });
++  it('no delivery of split draft after abort, unrelated input, or changed routing', async () => {
++    for (const scenario of ['abort', 'external', 'route'] as const) {
++      const h = harness('group');
++      h.start(); h.body(split);
++      if (scenario === 'external') h.route('user/message', { id: 'web-ee', source: { kind: 'user' } });
++      if (scenario === 'route') h.record.replyTarget = { ...h.target, msgId: 'later' };
++      await h.end(scenario === 'abort' ? 'canceled' : 'completed');
++      expect(h.bot.sendReplyParts).not.toHaveBeenCalled();
++      expect(h.bot.sendMarkdown).not.toHaveBeenCalled();
++    }
++  });
++  it('accepts text only and respects requests for a single message', () => {
++    expect(shapeMode('分成两条消息：放松和晚安')).toBe(2);
++    expect(shapeMode('米鱼，今天怎么样')).toBe('auto');
++    expect(shapeMode('今天只发一条给我')).toBeUndefined();
++    expect(shapeParts('代码：\n‹分条›\n`x`', 'auto', 420)).toBeUndefined();
++  });
++});
++
++import { ReplyLimiter } from './reply-limiter.ts';
++import { sendPassiveParts } from './reply-target.ts';
++import { cacheMsgId } from './msgid-cache.ts';
++
++it('uses only the cached original message, with no fallback to a newer message', async () => {
++  const target = { scope: 'group' as const, targetId: 'wire-test', msgId: 'original' };
++  const bot = { sendMarkdown: vi.fn(async () => undefined) };
++  const limiter = new ReplyLimiter({ limit: 2 });
++  cacheMsgId('group', 'wire-test', 'later');
++  expect(await sendPassiveParts(bot, limiter, target, ['一', '二'], () => true)).toBe(false);
++  expect(bot.sendMarkdown).not.toHaveBeenCalled();
++  cacheMsgId('group', 'wire-test', 'original');
++  expect(await sendPassiveParts(bot, limiter, target, ['一', '二'], () => true)).toBe(true);
++  expect(bot.sendMarkdown.mock.calls).toEqual([[target, '一'], [target, '二']]);
++  expect(await sendPassiveParts(bot, limiter, target, ['一', '二'], () => true)).toBe(false);
++});
++
++it('stops a partially sent reply when group policy is revoked', async () => {
++  const target = { scope: 'group' as const, targetId: 'revoke-wire', msgId: 'original-revoke' };
++  let enabled = true;
++  const bot = { sendMarkdown: vi.fn(async () => { enabled = false; }) };
++  cacheMsgId('group', target.targetId, target.msgId);
++  expect(await sendPassiveParts(bot, new ReplyLimiter(), target, ['一', '二'], () => enabled)).toBe(true);
++  expect(bot.sendMarkdown).toHaveBeenCalledExactlyOnceWith(target, '一');
++});
+diff --git a/src/transport/whale-shape.ts b/src/transport/whale-shape.ts
+new file mode 100644
+index 0000000..cb533fa
+--- /dev/null
++++ b/src/transport/whale-shape.ts
+@@ -0,0 +1,33 @@
++import type { ChatScope, ReplyTarget } from '../types.ts';
++
++export type ShapePolicy = (scope: ChatScope) => boolean;
++export type ShapeMode = 2 | 3 | 'auto';
++export interface ShapeInput { target: ReplyTarget; mode: ShapeMode }
++const boundary = /(?:^|\r?\n)[ \t]*‹分条›[ \t]*(?=\r?\n|$)/gu;
++
++export function shapeMode(raw: string): ShapeMode | undefined {
++  const text = raw.trim();
++  if (!text || /^\//u.test(text)
++      || /预览|不(?:要|许)?(?:发|发送)|别发|勿发|preview|do not send|(?:只|仅|就)\s*发\s*(?:[一1]条|单条)|(?:别|勿|不要|不用)\s*分(?:开|条|段)/iu.test(text)) return undefined;
++  const n = /^分成([23二两三])条消息[：:]\s*\S/u.exec(text)?.[1];
++  return n === undefined ? 'auto' : n === '三' || n === '3' ? 3 : 2;
++}
++
++export function shapeGuidance(mode: ShapeMode): string {
++  return (mode === 'auto' ? '这条 QQ 回复可以一条说完，也可以自然拆成两三条。' : '这条 QQ 回复要求分成 ' + mode + ' 条。')
++    + '要拆时，在短正文之间单独一行写‹分条›；不用工具，不拆列表、引用、代码或链接。';
++}
++
++export function plainReply(text: string): string {
++  return text.replace(boundary, '\n').trim();
++}
++
++export function shapeParts(text: string, mode: ShapeMode, limit: number): string[] | undefined {
++  if (!text.includes('‹分条›')) return undefined;
++  const parts = text.trim().split(boundary).map(x => x.trim());
++  if (![2, 3].includes(parts.length) || (mode !== 'auto' && parts.length !== mode)) return undefined;
++  if (!parts.every(line => line.length > 0 && line.length <= Math.min(limit, 420)
++      && !/[\u0000-\u001f\u007f\x60*_[\]<>|\\~]|‹\s*分(?:条)?\s*›|(?:https?:\/\/|www\.)/iu.test(line)
++      && !/^(?:[-+#]\s|\d+[.)、]\s*|[一二三四五六七八九十]+、)/u.test(line))) return undefined;
++  return parts;
++}

@@ -117,3 +117,33 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/whale-handover/node_modules
           WHALE_DSH_BIN: ${{ runner.temp }}/whale-handover/node_modules/@deepseek-ai/dsh/lib/bin.js
         run: npm run test:dsh:handover
+
+  qqbot-reply-shape:
+    name: dsh-qqbot 0.5.6 reply shape (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: whale
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: tencent-connect/dsh-qqbot
+          ref: 2ff091ccda0fef6467b184ccc0998768d461182b
+          path: qqbot
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - name: Build and test the pinned QQ adapter
+        working-directory: qqbot
+        shell: bash
+        run: |
+          patch=../whale/contrib/dsh-qqbot/qq-reply-shape-v0.5.6.patch
+          git apply --check "$patch"
+          git apply "$patch"
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test -- src/transport/inbound.test.ts src/transport/outbound.test.ts src/transport/whale-shape.test.ts
+          node ../whale/contrib/dsh-qqbot/verify-web-contract.mjs "$PWD" ../whale/client.js

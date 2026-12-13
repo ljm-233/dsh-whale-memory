@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import {runInNewContext} from 'node:vm';
+
+const root=process.argv[2];
+const load=path=>import(pathToFileURL(root+'/'+path));
+const {handleInbound}=await load('lib/transport/inbound.js');
+const {QqInputRegistry}=await load('lib/transport/qq-input-origin.js');
+const {createTurnTracker,createOutboundHandler}=await load('lib/transport/outbound.js');
+let client;
+runInNewContext(readFileSync(process.argv[3],'utf8'), {
+  window:{__ModuleLoader__:{load:({factory})=>{client=factory(id=>id==='react'?{createElement(){}}:undefined)}}},
+});
+const {splitBodyNode,qqInputNode,ordinaryQqNode}=client.__test;
+const config={messageHandlingMode:'queue',appId:'synthetic-app',textChunkLimit:420,streaming:true};
+const logger={info(){},warn(){},debug(){},error(){}};
+for (const [group,scope] of [[true,'group'],[false,'c2c']]) {
+  for (const split of [true,false]) {
+    const inputs=new QqInputRegistry();
+    let message,record;
+    const delivered=[];
+    const agent={status:'idle',followup(m){message=m},whenIdle:async()=>{}};
+    const sink={
+      async sendMarkdown(t,x){delivered.push([t,x])},
+      async sendReplyParts(t,xs){for(const x of xs) delivered.push([t,x]); return true}
+    };
+    const manager={
+      findBySessionId:()=>record,
+      getOrCreate:async (_s,_p,_sender,replyTarget)=>record={agent,replyTarget}
+    };
+    await handleInbound({
+      message:{kind:scope,senderId:'synthetic-user',senderName:'Tester',messageId:'synthetic-id',content:'今晚怎么样？',
+        ...(group?{groupOpenid:'synthetic-group'}:{})},
+      state:{},bot:sink,
+    },manager,config,logger,inputs,()=>true);
+    const owned=qqInputNode.start(null,{event:{data:message}});
+    assert.equal(owned.isQq,true);
+    const session={header:{id:'synthetic-session'}},turn=3;
+    const location={kind:'turn',turn:{turn}};
+    const out=createOutboundHandler(manager,sink,config,logger,undefined,undefined,
+      createTurnTracker(manager,config,logger,inputs),()=>true);
+    const text=split?'先休息一会儿\n‹分条›\n晚安':'晚安';
+    const evt=(type,data)=>({type,data:{turn,...data}});
+    const start=evt('turn/start',{});
+    const body=evt('assistant/message',{message:{content:[{type:'text',text}]}});
+    const done=evt('turn/end',{reason:{kind:'completed'}});
+    for(const event of [start,evt('user/message',message),body,done]) out.routeSessionEvent(session,event);
+    await new Promise(resolve=>setTimeout(resolve,0));
+    let state=splitBodyNode.start(null,{event:start});
+    for(const event of [body,done]) state=splitBodyNode.update({state},{event,location});
+    const web=splitBodyNode.buildViewNode({key:'k',id:'3',state});
+    if (split) assert.deepEqual(delivered.map(x=>x[1]),Array.from(web.data.parts));
+    else {
+      assert.equal(web,null);
+      assert.equal(ordinaryQqNode.start(null,{event:done,location},{previous:()=>({state:owned,matches:[{location}]})}).qqOwned,true);
+      assert.deepEqual(delivered.map(x=>x[1]),['晚安']);
+    }
+    assert.deepEqual(delivered.map(x=>x[0].msgId),Array(split?2:1).fill('synthetic-id'));
+    console.log(scope, split?'2 QQ sends and 2 Web projection bubbles':'1 QQ send and eligible for 1 ordinary Web bubble');
+  }
+}
