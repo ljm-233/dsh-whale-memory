@@ -171,7 +171,7 @@ const call = (path, method = 'GET', query = '') => new Promise((ok) => {
     writeHead(code) { this.status = code; return this },
     end(body) { ok({ status: this.status, body: body === undefined ? undefined : JSON.parse(body) }) },
   }
-  handler({ method, url: path + query }, res)
+  handler({ method, url: path + query }, res, { principal: { kind: 'owner' } })
 })
 {
   // 造一条真冲突：让写事实的路径自己判出来
