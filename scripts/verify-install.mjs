@@ -29,7 +29,7 @@ export const PACKAGES = [
 ]
 
 /** 安装脚本会复制过去的顶层条目；其余文件不参与比对。 */
-const TOP_FILES = ['client.js', 'cordis.patch.yml', 'package.json', 'README.md']
+const TOP_FILES = ['client.js', 'cordis.patch.yml', 'package.json', 'README.md', 'LICENSE', 'NOTICE']
 
 function walk(dir) {
   const out = []
