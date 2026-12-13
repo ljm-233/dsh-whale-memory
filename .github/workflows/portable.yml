@@ -117,6 +117,11 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/whale-handover/node_modules
           WHALE_DSH_BIN: ${{ runner.temp }}/whale-handover/node_modules/@deepseek-ai/dsh/lib/bin.js
         run: npm run test:dsh:handover
+      - name: Verify completed turns survive graceful headless exit
+        env:
+          NODE_PATH: ${{ runner.temp }}/whale-handover/node_modules
+          WHALE_DSH_BIN: ${{ runner.temp }}/whale-handover/node_modules/@deepseek-ai/dsh/lib/bin.js
+        run: npm run test:dsh:durability
 
   qqbot-reply-shape:
     name: dsh-qqbot 0.5.6 reply shape (Windows)
