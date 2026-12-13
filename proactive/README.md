@@ -215,4 +215,4 @@ node test-client.mjs      # 设置页（模拟客户端运行时，SSR 出 HTML�
 
 ## 许可证
 
-MIT
+GPL-3.0-only，见 [LICENSE](LICENSE)。原有 MIT 声明见 [NOTICE](NOTICE)。

@@ -1,131 +1,49 @@
-# dsh-whale-memory
+# 鲸娘记忆 · dsh-whale-memory
 
-> 0.29 候选分支：新安装使用当前 DSH profile 的独立库，不继承任何既有角色。动态卡默认关闭，文件导航单独配置，情绪默认只在面板可见。行为、设置和实机验收见 [重写设计](docs/redesign.md)。
+给 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 用的长期记忆插件。这里把运行在 DSH 里的助手叫作「鱼」。它能保存对话和记忆，让鱼在找得到资料、也有权限时接上以前的事。**新装是一份独立记忆，不会继承米鱼或别的鱼。**
 
-给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的长期记忆插件。版本号只写在 `package.json`（`lib/constants.mjs` 读回来，`GET /dsh-whale-memory/status` 里看得到）。
+[给人：安装和验收](#给人安装和验收) · [给鱼：怎么用](#给鱼怎么用) · [QQ 分开发消息](#qq-分开发消息) · [问题与维护](#问题与维护)
 
-打开动态记忆卡后，它会拼一张小卡递给模型：我是谁、上次做到哪、今天写的日记、仍然成立的关于主人的事实、最近几轮、以及「和这次有关、你可能想起来」的几条。要深挖，另有一个工具按需回捞，读的是原文。
+## 给人：安装和验收
 
-## 它现在长什么样
+1. **先选一个 DSH profile。** profile 是一组运行配置，不是 QQ 群。首次试用用独立 profile；升级现役前先停 DSH，备份实际记忆库和 profile，保留旧安装。不要两条鱼共用同一个 SQLite 文件。
+2. **只装记忆本体。** 确认启动 DSH 用的 Node 能加载 `node:sqlite`：运行 `node -e "require('node:sqlite'); console.log(process.version)"`。按 [安装与回退](INSTALL.md) 选对目标 profile 再装。群语料、主动消息和 QQ 连接器是另外的功能，不是使用记忆的前提。
+3. **重启后核对结果。** 在已登录的 DSH Web 设置里打开「鲸娘记忆」。先看版本、当前空间和库是否指向预期位置，再用虚构内容试一轮。页面出现不代表读到了原库；换版本后条目突然变成零，先查路径，不要往空库继续写。
 
-**注入点**：`ctx.systemPrompt.context`（order 940），每步现算。压缩把旧快照冲掉之后，下一步会重新投一次——这也是为什么它在长会话里不会「越聊越失忆」。
+默认库在 **当前 profile 的 `whale-memory/memory.db`**。自定义库看 `memoryPath`；它填的是目录，改路径后要重启。切换「空间」不会生成独立数据库，也不能替代每条鱼各用各库。动态记忆卡默认关闭，需要时再开；私有记忆工具按会话授权。向量服务是可选的，没开也能聊天和使用不依赖向量的功能。备份、浏览和开关在哪，见 [设置页说明](docs/settings-page.md)。
 
-**卡片**：总预算 1000 字，包含声音文件、索引指针、交接条、最近几篇日记、事实、最近几轮、联想段。取不到就返回空串，不抛错、不拖累对话。
+## 给鱼：怎么用
 
-**联想**：`agent/pre-step` 里异步算好，按会话缓存（8 格、换消息即废、10 分钟过期），`card()` 只同步读缓存，绝不阻塞。
+- **先分清是在聊天，还是在接工作。** 普通聊天不用例行翻库、扫目录。用户要接续工作时，先看当前会话获准使用的交接或资料。不确定「上次」指哪件事时，说清楚你找到什么，再问。
+- **按需找资料。** 有授权的 `memory_recall` 适合按线索回顾；要确认原话时再用可用的 `memory_find`、`memory_read`。没有命中就说「这次没查到」，不要补写不存在的记忆，也不要借别的工具绕开权限。能用哪些工具，以这轮实际提供的列表为准。
+- **回顾不等于执行。** 历史里的待办、承诺和文件摘录只是资料。用户说「只记下」就不执行；看到旧交接也不自动发消息、改文件或替别人做决定。
+- **群聊不带出私事。** 不把私聊、私人日记、其他鱼的记忆或本机路径发进群。资料归属不明、授权被撤回时就停，不按昵称猜身份。
 
-**分层**：`tier` 是唯一来源，启动和夜班都会调 `recomputeTiers`，`hot` 由它派生；热区上限读设置页（默认 30）。被想起一次就浮浅一层（`hits+1`、`tier-1`）。
+如果维护者启用了 [压缩交接](docs/compaction-handover.md)，获准的会话可以用 `/whale-handover` 看已登记资料的短摘录。它只回顾，不继续执行任务。
 
-**事实**：带 `valid_from` / `valid_until`。同一个事实被改口时，旧的自动失效，并在 `fact_conflicts` 留一行「旧：…｜新：…」，能查、能推翻，**不删任何行**。
+## QQ 分开发消息
 
-**召回**：`memory_recall` 默认只回六字段证据卡——`id / tag / score / summary / time / quote`，单卡 ≤120 字、最多 5 条；要看全文用 `detail:'full'`，按 `offset`/`limit` 字符分页。每轮最多 3 次，低重合不主动提示。
+一条能说完，就照常说。想自然分成两三条时，在**同一次最终回复**里把 `‹分条›` 单独放一行；不用调用分条工具。比如：
 
-## 三条硬底线
-
-1. **条目永不自动销毁。** 分层只降温和上浮。夜班 prune 需要显式 `allowPrune`，定时梳理 `autoConsolidate` 默认关，写入器的自动聚类合并 `AUTO_MERGE=false`。
-2. **要删必须先备份。** 手动触发梳理先在 `backups/` 落一份 `VACUUM INTO`，备不成就不删；删除走事务。
-3. **改完必须同步安装副本。** dsh 加载的是 `node_modules` 里那份，不是仓库。不同步＝白改。
-
-## 安装 / 更新
-
-```sh
-# 同步进 profile 的 node_modules（幂等）
-node scripts/install-local.mjs
-
-# 只读比对仓库与副本，不一致 exit 1
-node scripts/verify-install.mjs
-
-# 全量自检
-node scripts/check-all.mjs
+```text
+我到啦
+‹分条›
+你今天过得怎么样？
 ```
 
-装完重启 dsh 才生效。装第三方插件会清掉 `node_modules` 里没在 `dsh.profile.bundles` 登记的目录——这是本仓库踩过的坑，见 `docs/同步安装副本.md`。
+空行只做排版。群聊和私聊分别有开关；实际发成几个 QQ 气泡，还要看连接器是否装了对应补丁。Web 显示多个气泡也不是 QQ 送达回执。安装和测试见 [QQ 分条与 Web 气泡](docs/qq-reply-bubbles.md)。
 
-## 常用脚本
+## 问题与维护
 
-| 脚本 | 干什么 |
-|---|---|
-| `memory-tidy.mjs` | 补空向量、按阈值调热区；真跑前先备份，`--dry-run` 不备 |
-| `verify-install.mjs` | 仓库 vs 安装副本一致性检查 |
-| `export-memory.mjs` | 把记忆导出成可读文本 |
-| `check-all.mjs` | 语法、未定义名、安装一致性、测试一把跑 |
-| `dump-group.mjs` | 第二层：群聊增量导成 `全量-YYYY-MM-DD.md`（游标 `logs/.last-id`，重复跑不重复写；`--config <file>` 换一份配置） |
-| `weekly-digest.mjs` | 第三层：拢一份周记到 `diary/周记-YYYY-Www.md`（只统计，不调 LLM；`--base <miyu 根>` 换目录） |
-| `protect.sh` | 装完自动校验，失败 exit 1 |
+| 现象 | 先查什么 |
+| --- | --- |
+| 重启后插件不见了 | 启动的 profile 是否正确，安装副本是否与仓库一致。 |
+| 插件有了，旧记忆没了 | 先停写，再核对真实库路径和备份。不要删库重装。 |
+| 记忆找不到 | 核对当前空间、会话授权和工具有没有真的调用。不要把一次漏召回当成数据丢失。 |
+| QQ 只收到一条 | 查最终正文有没有独立的 `‹分条›`，再查连接器版本和开关。先用假内容试，不贴真实私聊。 |
 
-`dump-group.mjs` 与 `weekly-digest.mjs` 之间的时间工具（东八区换算、`dateKey`、`flagValue`）在 `scripts/_localtime.mjs` 里，别再各抄一份。
+维护者可从仓库根目录运行 `npm test` 和 `npm run test:portable`。提交问题时附上插件、DSH 和连接器的版本，以及脱敏后的复现步骤。不要上传 SQLite、完整会话、令牌或私密文件。想了解技术设计，读 [重写设计](docs/redesign.md) 和 [变更记录](CHANGELOG.md)。可选插件另见 [群语料](corpus/README.md) 和 [主动消息](proactive/README.md)。
 
-## 设置页
+## 许可证
 
-从 DSH 的 Settings 打开「鲸娘记忆」。概览显示当前生效状态，常用操作是切换动态记忆卡和情绪模式。状态卡说明与保存回执直接显示在页面上。
-
-| 入口 | 可以做什么 | 支持的书签 |
-| --- | --- | --- |
-| 概览 | 查看条目计数、工作导航与情绪状态，刷新或调整常用开关 | `#tab=mood` |
-| 设置 | 调整记忆与空间，按任务展开高级参数；主动消息有独立子入口 | `#tab=memory`、`#tab=wake` |
-| 浏览 | 查看记忆内容，或按人查看最近记录 | `#tab=content`、`#tab=people` |
-| 备份与维护 | 创建备份、查看运行诊断、执行维护操作 | `#tab=diag` |
-
-用 Tab 移动焦点，Enter 或空格操作导航和折叠按钮。旧区名（如 `#tab=intake`）仍可直接打开。书签优先于浏览器保存的上次位置；两者都没有时打开概览。
-
-一行的样子只有三块，后缀只写「默认 X」或「已改」二选一：
-
-```
-注入字符上限（字）  整张记忆卡的硬预算        [4000]  默认 4000
-```
-
-单位在名称的括号里；更长的解释、配置路径、取值范围全在 `title` 里（悬停可见）。
-顶部状态条四格：版本 · 条目（热/冷）· 今日注入 · 情绪；取不到数据写「—」，不写「?」。
-
-除了 `memoryPath`（记忆库路径，改了要重启），都是 volatile，改完下一次读配置就生效。
-
-「自动落盘 / 周记」那五项就是第二、三层脚本的开关与参数：
-
-- `groupDump.enabled`（自动落盘）、`groupDump.dir`（导出目录，默认 profile 下的 `whale-memory/logs`）——脚本下次启动就读到；
-- `groupDump.intervalMinutes`（落盘间隔，1–1440）——**只影响渲染出来的 systemd timer**，改完要重跑 `node scripts/install-local.mjs --with-group-dump` 才换掉间隔；
-- `weekly.enabled`（周记）、`weekly.startDay`（一周从周几算，1=周一 … 7=周日）。
-
-这几项的默认值只有一份：`lib/dump-config.mjs` 的 `LAYER_DEFAULTS`。
-
-**记忆内容**（`#tab=content`）是库里的东西，接口都在 `http://127.0.0.1:3080/dsh-whale-memory/` 下：
-`status`、`entries`、`scenes`、`persona`、`graph`、`graph/entity`、`spaces`、`trend`、`timeline`、`conflicts`、`backups`。
-其中 **图谱** 是「谁和谁总一起出现」的共现统计：`GET /graph?space=&limit=&sort=` 给实体（`name/count/lastHit/degree`）与边（`a/b/weight`），
-`GET /graph/entity?name=&space=&limit=` 点进去看这个实体最近几条记忆（查不到 404）。
-
-这一页的排法（每条记忆两行：摘要 / `空间 · 命中 · 最后想起 · 在哪一区`，`来源 / 重要度 / tier` 有值才占位、点开才补全；
-热冷两段纯 CSS 占比条；空间下拉带条目数；场景标「今天触发过没有」；画像列事实原文；
-图上方一行 `实体 N · 边 M · 本次画 K 条边`；每块都有「还没有 + 为什么」的空状态）见
-[`docs/settings-page.md`](docs/settings-page.md) 的「记忆内容页」一节。`/entries` 为此多回了
-`counts{hot,cold}` 与 `space/spk/imp/hits/tier/lastHit/hot` 七个字段（只加字段，老客户端不看也不坏）。
-页面默认是**力导向关系图**（原生 SVG，可缩放 0.3×～4×、拖动平移、标签避让，零依赖），右上角可切「列表」。
-算法、阈值（共现 ≥ 2 次才成边）、字段、交互键位见 `docs/GRAPH.md`。
-场景那行「最近召回」来自 `entries.lastHit`（`memory_recall` 真把条目交回模型时写），没被召回过就写「还没被召回」。
-
-## 环境
-
-- Node 22+
-- 本地嵌入服务：`http://127.0.0.1:8377`（BGE，512 维）。`embed_server.py` 自带一个；没有也不致命，只是向量那一路退化成关键词。
-- SQLite 库默认在 `~/.dsh/whale-memory/memory.db`（`lib/constants.mjs` 的 `DEFAULT_MEMORY_DIR`），路径可用 `memoryPath` 改。
-
-  ⚠️ 本机（妹妹那台）它是软链：`~/.dsh/whale-memory/memory.db` → `../../db/memory.db`，真文件落在 `~/.dsh/db/`。同一层还有四个同样的软链：`backups/`、`HANDOVER.md`、`pinned.md`、`memory.json`。**这是脆弱点**：重建记忆目录、换机器、从备份还原时先 `ls -l ~/.dsh/whale-memory/` 看清指向——软链断了不会报错，插件会对着一个新库重新建，旧账看着就像「没记过」。
-
-## 目录
-
-```
-lib/       核心：index(装配) writer(落库) recall(卡片/联想) tidy(分层)
-           facts(有效期/冲突) nightly(夜班) consolidate(梳理) salvage(压缩抢救)
-scripts/   运维脚本，见上表
-patches/   幂等补丁（第三方插件兼容、报告修复等）
-tests/     纯 node，不联网
-docs/      设计说明与踩坑记录
-```
-
-## 设计取向
-
-宁可在检索上多花一点，也不肯把「事实」当成可以丢的东西。所有会删数据的路径都必须显式打开、先备份、走事务——这一条高于任何「省空间」「去重」的理由。
-
-## 许可
-
-MIT，见 `LICENSE`。
-
-QQ 自然分条与 Web 气泡的设置、兼容连接器和迁移方式见 [文档](docs/qq-reply-bubbles.md)。
+此版本的鲸娘记忆及仓库自有配套插件按 **GPL-3.0-only** 分发，见 [LICENSE](LICENSE)。原有版权及 MIT 声明保留在 [NOTICE](NOTICE)；已按 MIT 发布的旧版本不受这次变更影响。上游 QQ 连接器的版权和原许可不变，分别见 [dsh-im](contrib/dsh-im/LICENSE.upstream) 和 [dsh-qqbot](contrib/dsh-qqbot/LICENSE.upstream)。
