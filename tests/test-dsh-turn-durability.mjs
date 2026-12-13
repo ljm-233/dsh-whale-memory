@@ -28,8 +28,9 @@ const server = createServer(async (req, res) => {
     const body = JSON.parse(raw)
     if (req.url === '/embed') {
       if (body.texts?.includes(prompt)) embedRequests++
+      res.writeHead(200, { 'content-type':'application/json' }).flushHeaders()
       await new Promise(done => setTimeout(done, 1400))
-      if (!res.destroyed) res.writeHead(200, { 'content-type':'application/json' }).end(JSON.stringify({ vectors:body.texts.map(() => [1,0]) }))
+      if (!res.destroyed) res.end(JSON.stringify({ vectors:body.texts.map(() => [1,0]) }))
       return
     }
     if (req.url !== '/v1/messages') { res.writeHead(404).end(); return }
