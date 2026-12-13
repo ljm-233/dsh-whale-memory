@@ -40,7 +40,10 @@ const all = (sql) => {
 }
 
 const facts = all('SELECT f FROM facts ORDER BY id').map((r) => r.f)
-const diary = all('SELECT day, text FROM diary ORDER BY day').map((r) => ({ day: r.day, text: r.text }))
+const diary = [
+  ...all("SELECT day, text, 'legacy' AS source FROM diary"),
+  ...all("SELECT day, text, space AS source FROM scoped_diary WHERE space = 'default'"),
+].sort((a, b) => a.day.localeCompare(b.day))
 const scenes = all('SELECT topic, body, n, updated FROM scenes ORDER BY updated')
 const entries = all('SELECT id,u,a,t,w,emo,hot,space FROM entries ORDER BY t').map((r) => ({
   id: r.id, at: r.t, user: r.u, assistant: r.a, weight: r.w, emo: JSON.parse(r.emo || '[]'), hot: r.hot, space: r.space ?? 'default',
@@ -79,7 +82,7 @@ const md = [
   scenes.length === 0 ? '（没有）' : scenes.map((s) => `### ${s.topic}（${s.n} 条）\n${fenced(s.body)}`).join('\n'),
   '',
   '## 日记',
-  diary.length === 0 ? '（没有）' : diary.map((d) => `### ${d.day}\n${d.text}`).join('\n\n'),
+  diary.length === 0 ? '（没有）' : diary.map((d) => `### ${d.day}（${d.source}）\n${d.text}`).join('\n\n'),
   '',
   '## 统计',
   fenced(JSON.stringify(stats, null, 2)),

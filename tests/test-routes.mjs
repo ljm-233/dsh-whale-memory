@@ -15,7 +15,11 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { apply } from '../lib/index.mjs'
 
-const dir = mkdtempSync(join(tmpdir(), 'wm-routes-'))
+const profileDir = mkdtempSync(join(tmpdir(), 'wm-routes-'))
+const dir = join(profileDir, 'whale-memory')
+const owner = { principal: { kind: 'owner' } }
+let connection
+let routePeer = owner
 const routes = new Map()
 const tools = new Map()
 const approved = { agent: { session: { id: 'route-fixture' } } }
@@ -35,9 +39,10 @@ const effect = (fn) => {
   return typeof dispose === 'function' ? dispose : () => {}
 }
 const ctx = {
+  get: name => name === 'profileContext' ? { dir: profileDir } : undefined,
   on: (name, fn) => { handlers.set(name, fn) },
   inject: (deps, cb) => {
-    const stub = { effect }
+    const stub = { effect, get: name => name === 'connection' ? connection : undefined }
     if (deps.includes('systemPrompt')) {
       stub.systemPrompt = { section: () => {}, context: (c) => { contexts.set(c.name, c); return () => {} } }
     }
@@ -55,7 +60,8 @@ const ctx = {
   effect,
 }
 
-apply(ctx, { privateContextSessionIds: [approved.agent.session.id], memoryPath: dir, preferencePath: join(dir, 'PREFERENCE.md') })
+const config = { diary: { enabled: true }, privateContextSessionIds: [approved.agent.session.id], preferencePath: join(dir, 'PREFERENCE.md') }
+apply(ctx, config)
 
 // ---- 记忆卡：走 runtime-context，不再是每轮 prepend 的一条 user 消息 ----
 {
@@ -88,7 +94,7 @@ const call = (path, method = 'GET', query = '') => new Promise((ok) => {
     writeHead(code) { this.status = code; return this },
     end(body) { ok({ status: this.status, body: body === undefined ? undefined : JSON.parse(body) }) },
   }
-  handler(req, res, { principal: { kind: 'owner' } })
+  handler(req, res, routePeer)
 })
 
 // ---- 先往库里放三条：两条冷区、一条热区 ----
@@ -98,19 +104,20 @@ db.prepare('INSERT INTO entries(u,a,t,w,emo,hot) VALUES(?,?,?,?,?,?)')
   .run('冷区最近的一条', '好的', now, 5, '["tired"]', 0)
 db.prepare('INSERT INTO entries(u,a,t,w,emo,hot) VALUES(?,?,?,?,?,?)')
   .run('冷区权重更高的一条', '收到', now - 1000, 9, '[]', 0)
-db.prepare('INSERT INTO entries(u,a,t,w,emo,hot) VALUES(?,?,?,?,?,?)')
+const source = db.prepare('INSERT INTO entries(u,a,t,w,emo,hot) VALUES(?,?,?,?,?,?)')
   .run('热区里的一句话', '嗯', now, 1, '[]', 1)
+db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(source.lastInsertRowid, approved.agent.session.id)
 db.close()
 
 /** 调一个端点并带上 JSON body。 */
-const post = (path, body) => new Promise((ok) => {
+const post = (path, body, { query = '', raw } = {}) => new Promise((ok) => {
   const handler = routes.get(path)
   assert.ok(handler, `没有注册 ${path}`)
   const req = {
     method: 'POST',
-    url: path,
+    url: path + query,
     on(event, cb) {
-      if (event === 'data') cb(JSON.stringify(body ?? {}))
+      if (event === 'data') cb(raw ?? JSON.stringify(body ?? {}))
       if (event === 'end') cb()
     },
   }
@@ -119,7 +126,7 @@ const post = (path, body) => new Promise((ok) => {
     writeHead(code) { this.status = code; return this },
     end(payload) { ok({ status: this.status, body: payload === undefined ? undefined : JSON.parse(payload) }) },
   }
-  handler(req, res, { principal: { kind: 'owner' } })
+  handler(req, res, routePeer)
 })
 
 // ---- status ----
@@ -198,6 +205,53 @@ const post = (path, body) => new Promise((ok) => {
   // 状态里能看到日记条数
   assert.equal((await call('/dsh-whale-memory/status')).body.diary, 1)
 
+  const seed = new DatabaseSync(join(dir, 'memory.db'))
+  seed.prepare("INSERT INTO diary(day,text,created_at) VALUES(?,?,?)").run(written.body.day, 'LEGACY_MARKER', 1)
+  assert.throws(() => seed.prepare("INSERT INTO scoped_diary(space,day,text,created_at) VALUES(?,?,?,?)").run('elsewhere', written.body.day, 'OTHER_MARKER', 2), /CHECK constraint/)
+  seed.close()
+  const entries = (await call('/dsh-whale-memory/diary')).body
+  assert.equal(entries.total, 2)
+  assert.deepEqual(entries.items.map(({ source, space }) => [source, space]), [['scoped', 'default'], ['legacy-unknown', null]])
+  assert.ok(!JSON.stringify(entries).includes('OTHER_MARKER'))
+
+  async function expectDenied(status, admitted = false) {
+    assert.equal((await call('/dsh-whale-memory/diary')).status, status)
+    assert.equal((await post('/dsh-whale-memory/diary', {})).status, status)
+    const result = await call('/dsh-whale-memory/status')
+    assert.equal(result.status, admitted ? 200 : status)
+    if (admitted) {
+      assert.ok(!('diary' in result.body))
+      assert.ok(!('diary' in result.body.stats))
+    } else {
+      assert.equal(result.body, undefined)
+    }
+  }
+  routePeer = undefined
+  await expectDenied(403) // older or unknown host without admission
+  connection = { admit: () => ({ rejection: 401 }) }
+  await expectDenied(401)
+  connection = { admit: () => ({ peer: { principal: { kind: 'viewer' } } }) }
+  await expectDenied(403)
+  connection = { admit: () => ({ peer: owner }) }
+  assert.equal((await call('/dsh-whale-memory/diary')).body.total, 2)
+  routePeer = { principal: { kind: 'viewer' } }
+  await expectDenied(403) // alpha handler identity takes precedence
+  routePeer = owner
+  config.diary.enabled = false
+  await expectDenied(403, true)
+  config.diary.enabled = true
+  config.space = 'elsewhere'
+  await expectDenied(403, true)
+  config.space = 'default'
+
+  const path = '/dsh-whale-memory/diary'
+  assert.equal((await call(path, 'GET', '?space=default&space=work')).status, 403)
+  assert.equal((await post(path, { space: 'work' })).status, 403)
+  assert.equal((await post(path, {}, { query: '?space=work' })).status, 403)
+  assert.equal((await post(path, {}, { raw: '{broken' })).status, 400)
+  for (const day of [null, '', 'tomorrow', '2026-02-30']) {
+    assert.equal((await post(path, { day })).status, 400)
+  }
   // 只接受 GET / POST
   assert.equal((await call('/dsh-whale-memory/diary', 'DELETE')).status, 405)
   console.log('OK 日记')

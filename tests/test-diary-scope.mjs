@@ -1,0 +1,196 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, copyFileSync, linkSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { loadInstanceId } from '../lib/domain/instance-identity.mjs'
+import { createConfigView } from '../lib/config-view.mjs'
+import { openMemory } from '../lib/core/schema.mjs'
+import { createDiary } from '../lib/diary.mjs'
+import { createHeartbeat } from '../lib/domain/heartbeat.mjs'
+import { clamp } from '../lib/shared.mjs'
+
+test('two profiles isolate manual backfill and scheduled diaries from other spaces, legacy and corpus', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whale-diary-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const originalHome = process.env.HOME
+  process.env.HOME = root
+  t.after(() => { if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome })
+  const corpusDir = join(root, '.dsh', 'group-corpus')
+  mkdirSync(corpusDir, { recursive: true })
+  const corpus = new DatabaseSync(join(corpusDir, 'corpus.db'))
+  const now = new Date('2026-03-12T12:00:00')
+  corpus.exec('CREATE TABLE messages(sender_name,text,kind,sent_at)')
+  corpus.prepare('INSERT INTO messages VALUES(?,?,?,?)').run('fixture', 'SHARED_GROUP', 'human', +now)
+  corpus.close()
+  t.mock.timers.enable({ apis: ['setInterval','Date'], now: +now })
+
+  for (const id of ['alpha', 'beta']) {
+    const sid = id + '-private'
+    const config = { instanceLabel: '同名鱼', ...(id === 'alpha' ? { memoryPath: join(root, 'custom', id) } : {}), privateContextSessionIds: [sid], diary: { hour: 0, bindCustomStore: id === 'alpha' }, night: { enabled: false } }
+    const cfg = createConfigView({ config, profileDir: join(root, id) })
+    const db = openMemory({ ...cfg, config, space: cfg.activeSpace })
+    cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
+    const insert = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
+    for (const day of ['2026-03-11','2026-03-12','2026-03-13']) {
+      const tag = db.prepare('INSERT INTO diary_entry_source VALUES(?,?)')
+      const at = +new Date(day + 'T10:00:00')
+      for (const space of ['default', 'work']) tag.run(insert.run(space, id + '_' + space + '_' + day, '', at).lastInsertRowid, sid)
+      insert.run('default', 'UNVERIFIED_DEFAULT', '', at)
+      tag.run(insert.run('default', 'REVOKED_SOURCE', '', at).lastInsertRowid, 'revoked')
+    }
+    db.prepare('INSERT INTO diary VALUES(?,?,?)').run('2026-03-12', 'UNKNOWN_LEGACY', 0)
+    const inputs = []
+    let revokeDuringModel = false
+    const diary = createDiary({ db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds, bumpStat() {}, clamp,
+      async askModel(prompt) {
+        inputs.push(prompt)
+        if (revokeDuringModel) config.diary.enabled = false
+        return 'safe-' + id + '-' + inputs.length
+      },
+    })
+    const heartbeat = createHeartbeat({ cfg, db, ...diary, nightly: { run: () => ({ ok:true }) },
+      consolidateNow: async () => ({}), backupNow: () => ({ok:true}), bumpStat() {} })
+    try {
+      assert.equal((await diary.writeDiary(undefined, {force:true})).reason, 'not-authorized')
+      config.diary.enabled = true
+      config.space = 'work'
+      t.mock.timers.tick(600000)
+      assert.equal((await diary.writeDiary(undefined, {force:true})).reason, 'not-authorized')
+      assert.equal(inputs.length, 0)
+      config.space = 'default'
+      assert.ok((await diary.writeDiary('2026-03-13')).written)
+      assert.ok((await diary.writeDiary('2026-03-11')).written)
+      assert.doesNotMatch(inputs[1], /safe-|2026-03-13/)
+      t.mock.timers.tick(600000)
+      await new Promise(setImmediate)
+      assert.equal(inputs.length, 3)
+      assert.ok(inputs[2].includes(id + '_default_2026-03-12'))
+      assert.ok(inputs[2].includes('safe-' + id + '-2'))
+      assert.doesNotMatch(inputs[2], /2026-03-13/)
+      assert.doesNotMatch(inputs.join('\n'), new RegExp(['UNKNOWN_LEGACY','SHARED_GROUP','UNVERIFIED_DEFAULT','REVOKED_SOURCE','_work_',id === 'alpha' ? 'beta' : 'alpha'].join('|')))
+      assert.equal((await diary.writeDiary()).reason, 'already')
+      assert.equal(db.prepare('SELECT text FROM diary').get().text, 'UNKNOWN_LEGACY')
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM scoped_diary').get().n, 3)
+      revokeDuringModel = true
+      assert.equal((await diary.writeDiary(undefined, {force:true})).reason, 'not-authorized')
+      assert.equal(db.prepare("SELECT text FROM scoped_diary WHERE day='2026-03-12'").get().text, 'safe-' + id + '-3')
+      t.mock.timers.tick(600000)
+      assert.equal(inputs.length, 4)
+      config.diary.enabled = true
+      revokeDuringModel = false
+      config.privateContextSessionIds = ['revoked']
+      assert.ok((await diary.writeDiary('2026-03-12',{force:true})).written)
+      assert.match(inputs.at(-1), /REVOKED_SOURCE/)
+      assert.doesNotMatch(inputs.at(-1), /safe-|_default_|UNVERIFIED_DEFAULT/)
+      const shared = createConfigView({ config:{diary:{enabled:true},memoryPath:cfg.memoryDir}, profileDir:join(root,'outsider') })
+      shared.initDiaryStore(db, loadInstanceId(shared.identityDir))
+      assert.equal(shared.diaryStatus(), 'custom-store-not-confirmed')
+      assert.equal(shared.diaryAllowed(), false)
+    } finally { heartbeat.dispose() }
+  }
+})
+
+test('host turn tags only new user messages from an approved session in the default space', async () => {
+  const { createWriter } = await import('../lib/writer.mjs')
+  const { createTurnRecorder } = await import('../lib/domain/turns.mjs')
+  const root = mkdtempSync(join(tmpdir(), 'whale-diary-turn-'))
+  const config = { diary: { enabled: true }, privateContextSessionIds: ['private-fixture'] }
+  const cfg = createConfigView({ config, profileDir: root })
+  const db = openMemory({ ...cfg, config, space: cfg.activeSpace })
+  cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
+  try {
+    let revokeDuringEmbed = false
+    const writer = createWriter({db, space: cfg.activeSpace, embed: async () => {
+      if (revokeDuringEmbed) config.privateContextSessionIds = []
+      return []
+    }, authorizeDiarySource: ({ sid, approval }) => cfg.diarySessionIds().includes(sid) && cfg.diaryApproval() === approval, bumpStat() {}})
+    const recorder = createTurnRecorder({db,writer,cfg,associate: async () => {}})
+    const sample = async (id, text, requestContext) => {
+      const session = {id, requestContext}
+      recorder.handleSessionEvent(session,{type:'user/message',data:{source:{kind:'user'},content:[{type:'text',text}]}})
+      await writer.flush(id)
+    }
+    await sample('private-fixture','APPROVED')
+    await sample('other-fixture','UNAPPROVED')
+    await sample('private-fixture','GROUP', () => ({conversationKey:'group:fixture'}))
+    config.space = 'work'
+    await sample('private-fixture','OTHER_SPACE')
+    config.space = 'default'
+    config.diary.enabled = false
+    await sample('private-fixture','DISABLED')
+    config.diary.enabled = true
+    revokeDuringEmbed = true
+    await sample('private-fixture','REVOKED_BEFORE_WRITE')
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n,6)
+    assert.deepEqual(db.prepare('SELECT u FROM entries JOIN diary_entry_source ON id=entry_id').all().map(row => row.u), ['APPROVED'])
+  } finally { db.close(); rmSync(root,{recursive:true,force:true}) }
+})
+
+test('dedicated custom databases work independently; neither copies nor shared files inherit approval', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whale-diary-bind-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const profile = name => join(root, 'profiles', name)
+  const connect = (name, memoryPath, opts = {}) => {
+    const config = { instanceLabel: '同名鱼', memoryPath, diary: { enabled: true, bindCustomStore: true },
+      privateContextSessionIds: ['same-session-label', 'another-private'] }
+    const cfg = createConfigView({ config, profileDir: profile(name) })
+    const db = openMemory({ ...cfg, config, space: cfg.activeSpace })
+    t.after(() => { try { db.close() } catch {} })
+    const persistedId = loadInstanceId(cfg.identityDir)
+    const id = opts.id ?? persistedId
+    cfg.initDiaryStore(db, id)
+    return { db, cfg, id }
+  }
+  const a = connect('a', join(root, 'a', 'db'))
+  const b = connect('b', join(root, 'b', 'db'))
+  for (const [name, {db,cfg}] of [['a',a],['b',b]]) {
+    assert.equal(cfg.diaryStatus(), 'ready')
+    const e = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)').run('default', 'OWN_' + name, '', +new Date('2026-03-12T10:00:00'))
+    db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(e.lastInsertRowid,'another-private')
+    const diary = createDiary({db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds, bumpStat(){}, clamp,
+      async askModel(prompt) { assert.match(prompt, new RegExp('OWN_' + name)); assert.doesNotMatch(prompt, new RegExp('OWN_' + (name === 'a' ? 'b' : 'a'))); return 'SAFE' },
+    })
+    assert.equal((await diary.writeDiary('2026-03-12')).written, true)
+  }
+  assert.notEqual(a.cfg.diaryApproval(), b.cfg.diaryApproval())
+  assert.equal(connect('a',a.cfg.memoryDir).cfg.diaryApproval(), a.cfg.diaryApproval())
+  a.cfg.initDiaryStore(b.db, a.id)
+  assert.equal(a.cfg.diaryStatus(), 'store-handle-mismatch')
+  assert.equal(a.cfg.diaryApproval(), '')
+  a.cfg.initDiaryStore(a.db, a.id)
+  const intruder = connect('other-profile', a.cfg.memoryDir, { id: a.id })
+  assert.equal(intruder.cfg.diaryStatus(), 'store-owner-unverified')
+  assert.equal(intruder.cfg.diaryApproval(), '')
+  a.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+  const copyDir = join(root, 'copied')
+  mkdirSync(copyDir)
+  copyFileSync(a.cfg.dbPath, join(copyDir, 'memory.db'))
+  assert.equal(connect('a',copyDir).cfg.diaryStatus(), 'store-owner-unverified')
+})
+
+test('physical aliases cannot share a diary and a new hard link revokes active approval', {skip:process.platform === 'win32'}, t => {
+  const root = mkdtempSync(join(tmpdir(), 'whale-diary-alias-'))
+  t.after(() => rmSync(root,{ recursive:true,force:true }))
+  const configFor = dir => ({memoryPath:dir,diary:{enabled:true,bindCustomStore:true},privateContextSessionIds:['approved']})
+  const make = (profile,dir) => {
+    const config = configFor(dir)
+    const cfg = createConfigView({config,profileDir:join(root,profile)})
+    const db = openMemory({...cfg,config,space:cfg.activeSpace})
+    t.after(() => db.close())
+    cfg.initDiaryStore(db,loadInstanceId(cfg.identityDir))
+    return cfg
+  }
+  const a = make('a',join(root,'db'))
+  const dirAlias = join(root,'alias')
+  symlinkSync(a.memoryDir,dirAlias,'dir')
+  assert.equal(make('b',dirAlias).diaryStatus(),'store-owner-unverified')
+  const hardDir = join(root,'hard')
+  mkdirSync(hardDir)
+  linkSync(a.dbPath,join(hardDir,'memory.db'))
+  // SQLite must never open two independent WAL namespaces for hard-linked files.
+  // The live owner's check detects the alias without opening its pathname.
+  assert.equal(a.diaryStatus(),'store-changed')
+  assert.equal(a.diaryApproval(),'')
+})
