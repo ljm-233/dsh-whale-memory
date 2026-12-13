@@ -104,6 +104,14 @@ try{
    }
  }
  const {sid}=await until(locator)
+ const hint=page.getByRole('complementary',{name:'压缩交接提醒'})
+ const reminderStatus=session=>page.evaluate(async id=>{
+  const r=await fetch('/dsh-whale-memory/handover-reminder?session='+encodeURIComponent(id))
+  return r.ok?await r.json():{http:r.status}
+ },session)
+ assert.deepEqual(await reminderStatus(sid),{seq:null})
+ assert.deepEqual(await reminderStatus('session-f0'),{seq:null})
+ assert.equal(await hint.count(),0)
  assert.match(sid,/^session-[a-f0-9-]+$/i)
  async function slash(line){
    const n=locator().events.filter(e=>e.type==='command/done').length
@@ -151,13 +159,29 @@ try{
  for(let block=1;block<=2;block++){
    for(let i=0;i<3;i++) await say('继续修虚构项目第'+block+'段第'+i+'步：'+('修订目录，核对交接并记录变更。'.repeat(40)))
    const c=await compact()
+   const callsAfterCompact=seen.length
+   await hint.getByRole('button',{name:'查看交接'}).waitFor({timeout:8500})
+   assert.equal(await hint.count(),1)
+   assert.equal(seen.length,callsAfterCompact)
+   assert.deepEqual(await reminderStatus(sid),{seq:c.endSeq})
+   assert.equal((await fetch(origin+'/dsh-whale-memory/handover-reminder?session='+sid)).status,401)
+   if(block===2){
+     patch({compactionHandoverSessionIds:[]})
+     await hint.waitFor({state:'hidden',timeout:8500})
+     assert.deepEqual(await reminderStatus(sid),{seq:null})
+     patch({compactionHandoverSessionIds:[sid]})
+     await hint.getByRole('button',{name:'查看交接'}).waitFor({timeout:8500})
+     assert.equal(seen.length,callsAfterCompact)
+   }
    writeFileSync(join(cwd,'db','HANDOVER.md'),[
      '# 旧介绍','OLD_HEADER_DO_NOT_DISPLAY',('旧导言。'.repeat(550)),
      '## 当前状态','- 当前任务：HANDOVER_TASK_'+block,'- 停在哪：HANDOVER_STOP_'+block,'- 下一步：HANDOVER_NEXT_'+block,
      '## 历史','OLD_HISTORY_DO_NOT_DISPLAY',
    ].join('\n'))
    const chat=await say(block===1?'你好':'嗨')
-   assert.doesNotMatch(JSON.stringify(chat.messages.at(-1)),/压缩接续 #/)
+   assert.doesNotMatch(JSON.stringify(chat),/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:TASK|STOP|NEXT)|压缩接续 #/)
+   const beforeView=await say('请继续核对虚构工作 '+block+'，只给检查建议')
+   assert.doesNotMatch(JSON.stringify(beforeView),/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:TASK|STOP|NEXT)|压缩接续 #/)
    {
      const before=seen.length
      const endCount=counts().filter(e=>e.type==='turn/end').length
@@ -165,7 +189,11 @@ try{
      await until(()=>counts().filter(e=>e.type==='turn/end').length>endCount)
      assert.equal(seen.length,before,'ambiguous text reached the model')
      const eventsBefore=counts().at(-1).seq
-     const shown=await slash('/whale-handover')
+     const doneCount=counts().filter(e=>e.type==='command/done').length
+     await hint.getByRole('button',{name:'查看交接'}).click()
+     const shown=await until(()=>{const e=counts().filter(x=>x.type==='command/done');return e.length>doneCount?e.at(-1):null})
+     await hint.waitFor({state:'hidden',timeout:6500})
+     assert.deepEqual(await reminderStatus(sid),{seq:null})
      assert.equal(shown.data.kind,'success')
      assert.equal(shown.data.sourceEventSeq,c.endSeq)
      assert.match(shown.data.text,/INDEX_NAV_CHECK_ONLY/)
@@ -183,7 +211,7 @@ try{
  const resumed=await say('继续盘点这个仓库')
  assert.doesNotMatch(JSON.stringify(resumed),/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:NAV_CHECK_ONLY|TASK|STOP|NEXT)/)
  assert.equal(traces.length,2)
- console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,externalProviderRequests:0}))
+ console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
 
 }catch(e){
  const safe=String(e?.message??e).replace(/token=[^&\s]+/g,'token=[redacted]')
