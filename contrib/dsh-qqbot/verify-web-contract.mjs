@@ -16,7 +16,9 @@ const {splitBodyNode,qqInputNode,ordinaryQqNode}=client.__test;
 const config={messageHandlingMode:'queue',appId:'synthetic-app',textChunkLimit:420,streaming:true};
 const logger={info(){},warn(){},debug(){},error(){}};
 for (const [group,scope] of [[true,'group'],[false,'c2c']]) {
-  for (const split of [true,false]) {
+  for (const mode of ['split','single','split-after-write','single-after-write']) {
+    const split=mode.startsWith('split');
+    const withWrite=mode.endsWith('after-write');
     const inputs=new QqInputRegistry();
     let message,record;
     const delivered=[];
@@ -45,10 +47,15 @@ for (const [group,scope] of [[true,'group'],[false,'c2c']]) {
     const start=evt('turn/start',{});
     const body=evt('assistant/message',{message:{content:[{type:'text',text}]}});
     const done=evt('turn/end',{reason:{kind:'completed'}});
-    for(const event of [start,evt('user/message',message),body,done]) out.routeSessionEvent(session,event);
+    const toolEvents=withWrite?[
+      evt('tool/call',{name:'write',callId:'local-note',arguments:'{}'}),
+      evt('tool/result',{meta:{operation:'create',path:'/synthetic/note.txt',diffs:[]},
+        message:{source:{kind:'tool',callId:'local-note'},isError:false,content:[{type:'text',text:'synthetic saved'}]}}),
+    ]:[];
+    for(const event of [start,evt('user/message',message),...toolEvents,body,done]) out.routeSessionEvent(session,event);
     await new Promise(resolve=>setTimeout(resolve,0));
     let state=splitBodyNode.start(null,{event:start});
-    for(const event of [body,done]) state=splitBodyNode.update({state},{event,location});
+    for(const event of [...toolEvents,body,done]) state=splitBodyNode.update({state},{event,location});
     const web=splitBodyNode.buildViewNode({key:'k',id:'3',state});
     if (split) assert.deepEqual(delivered.map(x=>x[1]),Array.from(web.data.parts));
     else {
@@ -57,6 +64,6 @@ for (const [group,scope] of [[true,'group'],[false,'c2c']]) {
       assert.deepEqual(delivered.map(x=>x[1]),['晚安']);
     }
     assert.deepEqual(delivered.map(x=>x[0].msgId),Array(split?2:1).fill('synthetic-id'));
-    console.log(scope, split?'2 QQ sends and 2 Web projection bubbles':'1 QQ send and eligible for 1 ordinary Web bubble');
+    console.log(scope, mode, split?'2 QQ sends and 2 Web projection bubbles':'1 QQ send and eligible for 1 ordinary Web bubble');
   }
 }

@@ -164,27 +164,30 @@ index 4189552..8147ca6 100644
  }
  
 diff --git a/src/transport/outbound.ts b/src/transport/outbound.ts
-index 4e2b6f5..9a05e70 100644
+index 4e2b6f5..5bfc1da 100644
 --- a/src/transport/outbound.ts
 +++ b/src/transport/outbound.ts
 @@ -4,6 +4,7 @@
   * 采用路由器模式：OutboundRouter 持有会话级状态（文本缓冲、工具调用记录），
   * 事件解析归一化在 events.ts，路由按事件类型分发到私有方法。
   */
-+import { plainReply, shapeParts, type ShapeInput, type ShapePolicy } from './whale-shape.ts';
++import { isLocalWriteResult, plainReply, shapeParts, type ShapeInput, type ShapePolicy } from './whale-shape.ts';
  import type { SessionManager, SessionRecord } from '../session/index.ts';
  import type { ImQQBotConfig } from '../config.ts';
  import type { Logger, ReplyTarget } from '../types.ts';
-@@ -63,6 +64,8 @@ const SILENT_TURN_ERROR_CODES = new Set(['STREAM_CLOSED']);
+@@ -63,6 +64,11 @@ const SILENT_TURN_ERROR_CODES = new Set(['STREAM_CLOSED']);
   * 回合归属与投递目标委托给 TurnTracker（与提问/审批/发文件共享）。
   */
  class OutboundRouter {
-+  private readonly shaped = new Map<string, { input: ShapeInput; texts: string[]; plain: boolean }>();
++  private readonly shaped = new Map<string, {
++    input: ShapeInput; texts: string[]; plain: boolean;
++    localWrite?: { callId: string; completed: boolean };
++  }>();
 +  private readonly ended = new Map<string, number>();
    private readonly buffers = new Map<string, OutboundBuffer>();
    private readonly toolCalls = new Map<string, ToolCallRecord>();
    private readonly streamAttempts = new Map<string, string>();
-@@ -91,6 +94,7 @@ class OutboundRouter {
+@@ -91,6 +97,7 @@ class OutboundRouter {
      tracker: TurnTracker,
      toolsRegistry: ToolsRegistryLike | undefined,
      deliverer?: DeliverablesDelivererLike,
@@ -192,7 +195,7 @@ index 4e2b6f5..9a05e70 100644
    ) {
      this.manager = manager;
      this.bot = bot;
-@@ -104,12 +108,18 @@ class OutboundRouter {
+@@ -104,12 +111,18 @@ class OutboundRouter {
    /** 事件分发入口 */
    public route(session: SessionLike, raw: RawSessionEvent): void {
      const sessionId = session.header.id;
@@ -211,7 +214,7 @@ index 4e2b6f5..9a05e70 100644
        return;
      }
      if (!this.tracker.isCurrent(sessionId, raw.type, eventTurn(raw.data))) return;
-@@ -119,13 +129,25 @@ class OutboundRouter {
+@@ -119,13 +132,39 @@ class OutboundRouter {
  
      const plan = this.tracker.planFor(sessionId);
      if (event.type === 'turn/end') {
@@ -234,11 +237,25 @@ index 4e2b6f5..9a05e70 100644
  
      const record = this.manager.findBySessionId(sessionId);
 +    const shaped = this.shaped.get(sessionId);
-+    if (shaped && ['tool/call', 'deliverables/presented'].includes(event.type)) shaped.plain = false;
++    if (shaped) {
++      if (event.type === 'deliverables/presented') shaped.plain = false;
++      else if (event.type === 'tool/call') {
++        // A single built-in-style file write can stay silent on QQ. Treat all
++        // other calls, or a call after visible text, as a non-plain turn.
++        if (event.name === 'write' && !this.config.showToolResults && !shaped.localWrite && !shaped.texts.length)
++          shaped.localWrite = { callId: event.callId, completed: false };
++        else shaped.plain = false;
++      } else if (event.type === 'tool/result') {
++        const write = shaped.localWrite;
++        if (write && !write.completed && write.callId === event.callId
++          && !this.config.showToolResults && !event.isError && !event.error && isLocalWriteResult(event.raw)) write.completed = true;
++        else shaped.plain = false;
++      }
++    }
      switch (event.type) {
        case 'assistant/chunk':
          this.appendChunk(sessionId, plan, event.text);
-@@ -156,6 +178,7 @@ class OutboundRouter {
+@@ -156,6 +195,7 @@ class OutboundRouter {
     * attempt 的尾巴混进新内容。
     */
    public routeStreamFrame(agentId: string, delta: StreamDelta): void {
@@ -246,7 +263,7 @@ index 4e2b6f5..9a05e70 100644
      if (delta.kind === 'attempt-start') {
        this.streamAttempts.set(agentId, delta.attemptId);
        this.buffers.get(agentId)?.reset();
-@@ -183,6 +206,7 @@ class OutboundRouter {
+@@ -183,6 +223,7 @@ class OutboundRouter {
  
    /** 获取或创建会话 buffer 并追加增量。目标在创建时拍下，本回合内不再改。 */
    private appendChunk(sessionId: string, plan: DeliveryPlan, text: string): void {
@@ -254,7 +271,7 @@ index 4e2b6f5..9a05e70 100644
      let buffer = this.buffers.get(sessionId);
      if (buffer === undefined) {
        buffer = new OutboundBuffer(
-@@ -207,6 +231,7 @@ class OutboundRouter {
+@@ -207,6 +248,7 @@ class OutboundRouter {
  
    /** 新回合开始：丢弃上一轮残留的出站状态 */
    private resetTurnState(sessionId: string): void {
@@ -262,7 +279,7 @@ index 4e2b6f5..9a05e70 100644
      this.buffers.get(sessionId)?.cancel();
      this.buffers.delete(sessionId);
      this.streamAttempts.delete(sessionId);
-@@ -216,6 +241,16 @@ class OutboundRouter {
+@@ -216,6 +258,16 @@ class OutboundRouter {
  
    /** 完整 assistant 消息：有流式 buffer 则 flush，否则直接发送文本块 */
    private onMessage(sessionId: string, plan: DeliveryPlan, event: MessageEvent): void {
@@ -279,7 +296,7 @@ index 4e2b6f5..9a05e70 100644
      const buffer = this.buffers.get(sessionId);
      if (buffer !== undefined && buffer.text.trim()) {
        this.trackText(sessionId, buffer.flush());
-@@ -283,8 +318,10 @@ class OutboundRouter {
+@@ -283,8 +335,10 @@ class OutboundRouter {
     * 轮次结束：文本先送达、再投递交付文件、最后清理状态，异常结束时告知用户。
     * 外层轮次失败不撤销已完成的声明（宿主契约），故失败轮的文件仍投递。
     */
@@ -291,7 +308,7 @@ index 4e2b6f5..9a05e70 100644
      // 文本 flush 可等待，保证回复先于交付文件到达用户
      let flushTask: Promise<void> = Promise.resolve();
      if (buffer !== undefined) {
-@@ -309,6 +346,20 @@ class OutboundRouter {
+@@ -309,6 +363,21 @@ class OutboundRouter {
      const archived = failure?.code === 'TURN_BLOCKED' && this.sessionArchived(sessionId);
      void (async () => {
        await Promise.all([flushTask, pending]);
@@ -299,7 +316,8 @@ index 4e2b6f5..9a05e70 100644
 +        && origin.target.scope === plan.target.scope && origin.target.targetId === plan.target.targetId
 +        && origin.target.msgId === plan.target.msgId && hold.texts[0]) {
 +        const body = hold.texts[0];
-+        const parts = hold.plain && this.shapeEnabled?.(origin.target.scope)
++        const parts = hold.plain && (!hold.localWrite || hold.localWrite.completed)
++          && this.shapeEnabled?.(origin.target.scope)
 +          ? shapeParts(body, origin.mode, this.config.textChunkLimit) : undefined;
 +        try {
 +          if (!parts || !await this.bot.sendReplyParts?.(origin.target, parts)) {
@@ -312,7 +330,7 @@ index 4e2b6f5..9a05e70 100644
        if (plan !== undefined && failure !== undefined && !SILENT_TURN_ERROR_CODES.has(failure.code)) {
          await this.send(plan.target, turnFailureNotice(failure, archived), 'sendTurnEndError');
        }
-@@ -388,9 +439,10 @@ export function createOutboundHandler(
+@@ -388,9 +457,10 @@ export function createOutboundHandler(
    toolsRegistry?: ToolsRegistryLike,
    deliverer?: DeliverablesDelivererLike,
    tracker?: TurnTracker,
@@ -466,10 +484,10 @@ index 1a5e2f7..1a4b5a1 100644
    }
 diff --git a/src/transport/whale-shape.test.ts b/src/transport/whale-shape.test.ts
 new file mode 100644
-index 0000000..1531197
+index 0000000..aa8d184
 --- /dev/null
 +++ b/src/transport/whale-shape.test.ts
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,173 @@
 +import { describe, expect, it, vi } from 'vitest';
 +import { createOutboundHandler, createTurnTracker } from './outbound.ts';
 +import { QqInputRegistry } from './qq-input-origin.ts';
@@ -509,7 +527,16 @@ index 0000000..1531197
 +    route('turn/end', { reason: { kind } });
 +    await new Promise(resolve => setTimeout(resolve, 0));
 +  };
-+  return { bot, policy, record, target, route, start, body, end, handler };
++  return { bot, config, policy, record, target, route, start, body, end, handler };
++}
++
++const writeId = 'synthetic-local-write';
++const writeMeta = { path: 'C:\\synthetic\\note.txt', operation: 'create', diffs: [] };
++function writeCall(h: ReturnType<typeof harness>, name = 'write') {
++  h.route('tool/call', { name, callId: writeId, arguments: JSON.stringify({ file_path: 'note.txt', content: 'fake' }) });
++}
++function writeResult(h: ReturnType<typeof harness>, meta: unknown = writeMeta, isError = false) {
++  h.route('tool/result', { meta, message: { source: { kind: 'tool', callId: writeId }, content: [{ type: 'text', text: 'saved' }], isError } });
 +}
 +
 +describe('0.5.6 native QQ reply shaping', () => {
@@ -524,6 +551,49 @@ index 0000000..1531197
 +    expect(h.bot.openStream).not.toHaveBeenCalled();
 +    expect(h.bot.sendMarkdown).not.toHaveBeenCalled();
 +    expect(h.bot.sendReplyParts).toHaveBeenCalledExactlyOnceWith(h.target, ['先放松一下', '晚安']);
++  });
++  it.each(['group', 'c2c'] as const)('%s: a successful silent write preserves the same three-part reply', async scope => {
++    const parts = ['灯塔亮了', '海风停了', '晚安'];
++    const exactSameFinalText = parts.join('\n‹分条›\n');
++    const noTool = harness(scope);
++    noTool.start();
++    noTool.body(exactSameFinalText);
++    await noTool.end();
++    expect(noTool.bot.sendReplyParts).toHaveBeenCalledExactlyOnceWith(noTool.target, parts);
++    expect(noTool.bot.sendMarkdown).not.toHaveBeenCalled();
++
++    const withWrite = harness(scope);
++    withWrite.start();
++    writeCall(withWrite);
++    writeResult(withWrite);
++    withWrite.body(exactSameFinalText);
++    expect(withWrite.bot.sendReplyParts).not.toHaveBeenCalled();
++    await withWrite.end();
++    expect(withWrite.bot.sendReplyParts).toHaveBeenCalledExactlyOnceWith(withWrite.target, parts);
++    expect(withWrite.bot.sendMarkdown).not.toHaveBeenCalled();
++    expect(withWrite.bot.openStream).not.toHaveBeenCalled();
++  });
++  it.each(['missing-metadata', 'unfinished', 'failed', 'unrelated', 'second-tool', 'attachment', 'result-visible', 'no-marker'] as const)
++  ('keeps the conservative path for %s', async scenario => {
++    const h = harness('group');
++    h.start();
++    writeCall(h, scenario === 'unrelated' ? 'qq_send_group' : 'write');
++    if (scenario === 'result-visible') h.config.showToolResults = true;
++    if (scenario !== 'unfinished') writeResult(h, scenario === 'missing-metadata' ? null : writeMeta, scenario === 'failed');
++    if (scenario === 'second-tool') h.route('tool/call', { name: 'another_tool', callId: 'next' });
++    if (scenario === 'attachment') h.route('deliverables/presented', { callId: 'present', files: [{ path: 'note.txt' }] });
++    h.body(scenario === 'no-marker' ? '一封完整的信' : split);
++    await h.end();
++    expect(h.bot.sendReplyParts).not.toHaveBeenCalled();
++    expect(h.bot.sendMarkdown).toHaveBeenLastCalledWith(h.target, scenario === 'no-marker' ? '一封完整的信' : '先放松一下\n\n晚安');
++  });
++  it('does not retry a possibly sent split after a successful local write', async () => {
++    const h = harness('group');
++    h.bot.sendReplyParts.mockRejectedValueOnce(new Error('unknown outcome'));
++    h.start(); writeCall(h); writeResult(h); h.body(split);
++    await h.end(); await h.end();
++    expect(h.bot.sendReplyParts).toHaveBeenCalledTimes(1);
++    expect(h.bot.sendMarkdown).not.toHaveBeenCalled();
 +  });
 +  it('ordinary answer stays a single message', async () => {
 +    const h = harness('c2c');
@@ -593,10 +663,10 @@ index 0000000..1531197
 +});
 diff --git a/src/transport/whale-shape.ts b/src/transport/whale-shape.ts
 new file mode 100644
-index 0000000..cb533fa
+index 0000000..6442b03
 --- /dev/null
 +++ b/src/transport/whale-shape.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,44 @@
 +import type { ChatScope, ReplyTarget } from '../types.ts';
 +
 +export type ShapePolicy = (scope: ChatScope) => boolean;
@@ -629,4 +699,15 @@ index 0000000..cb533fa
 +      && !/[\u0000-\u001f\u007f\x60*_[\]<>|\\~]|‹\s*分(?:条)?\s*›|(?:https?:\/\/|www\.)/iu.test(line)
 +      && !/^(?:[-+#]\s|\d+[.)、]\s*|[一二三四五六七八九十]+、)/u.test(line))) return undefined;
 +  return parts;
++}
++
++// RC.1's filesystem tool projects this metadata into the committed tool
++// result. Never infer a successful write from the tool name or rendered text.
++export function isLocalWriteResult(raw: Record<string, unknown>): boolean {
++  const meta = raw.meta as { operation?: unknown; path?: unknown; diffs?: unknown } | undefined;
++  const message = raw.message as { content?: { type?: string }[] } | undefined;
++  return (meta?.operation === 'create' || meta?.operation === 'update')
++    && typeof meta.path === 'string' && meta.path.length > 0 && Array.isArray(meta.diffs)
++    && Array.isArray(message?.content) && message.content.length > 0
++    && message.content.every(block => block?.type === 'text');
 +}
