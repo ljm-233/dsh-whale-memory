@@ -136,7 +136,7 @@ try {
   for (const pkg of packages) {
     const target = join(stageModules, pkg.name)
     mkdirSync(target, { recursive: true })
-    for (const entry of ['lib', 'client.js', 'cordis.patch.yml', 'package.json', 'README.md']) {
+    for (const entry of ['lib', 'client.js', 'cordis.patch.yml', 'package.json', 'README.md', 'LICENSE', 'NOTICE']) {
       const source = join(pkg.dir, entry)
       if (existsSync(source)) cpSync(source, join(target, entry), { recursive: true })
     }
@@ -197,4 +197,4 @@ if (flag('with-group-dump')) {
 }
 
 console.log('\n装好了，重启 dsh 生效（改完代码先跑这条，光重启没用）。')
-console.log('验证：curl http://127.0.0.1:3080/dsh-whale-memory/status')
+console.log('验证：登录同一 profile 的 DSH Web，在设置里打开「鲸娘记忆」。')
