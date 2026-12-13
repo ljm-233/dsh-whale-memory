@@ -11,9 +11,25 @@ import { createDiary } from '../lib/diary.mjs'
 import { createHeartbeat } from '../lib/domain/heartbeat.mjs'
 import { clamp } from '../lib/shared.mjs'
 
+
+// Windows does not allow removing a directory that still contains open SQLite handles.
+// Use one cleanup hook so closing the handles always precedes directory removal.
+function diaryFixture(t, prefix) {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  const handles = []
+  t.after(() => {
+    const errors = []
+    for (const db of handles.reverse()) {
+      try { if (db.isOpen) db.close() } catch (err) { errors.push(err) }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Unable to close diary fixture databases')
+    rmSync(root, { recursive: true, force: true })
+  })
+  return { root, keep(db) { handles.push(db); return db } }
+}
+
 test('two profiles isolate manual backfill and scheduled diaries from other spaces, legacy and corpus', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'whale-diary-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { root, keep } = diaryFixture(t, 'whale-diary-')
   const originalHome = process.env.HOME
   process.env.HOME = root
   t.after(() => { if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome })
@@ -30,7 +46,7 @@ test('two profiles isolate manual backfill and scheduled diaries from other spac
     const sid = id + '-private'
     const config = { instanceLabel: '同名鱼', ...(id === 'alpha' ? { memoryPath: join(root, 'custom', id) } : {}), privateContextSessionIds: [sid], diary: { hour: 0, bindCustomStore: id === 'alpha' }, night: { enabled: false } }
     const cfg = createConfigView({ config, profileDir: join(root, id) })
-    const db = openMemory({ ...cfg, config, space: cfg.activeSpace })
+    const db = keep(openMemory({ ...cfg, config, space: cfg.activeSpace }))
     cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
     const insert = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
     for (const day of ['2026-03-11','2026-03-12','2026-03-13']) {
@@ -129,15 +145,13 @@ test('host turn tags only new user messages from an approved session in the defa
 })
 
 test('dedicated custom databases work independently; neither copies nor shared files inherit approval', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'whale-diary-bind-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { root, keep } = diaryFixture(t, 'whale-diary-bind-')
   const profile = name => join(root, 'profiles', name)
   const connect = (name, memoryPath, opts = {}) => {
     const config = { instanceLabel: '同名鱼', memoryPath, diary: { enabled: true, bindCustomStore: true },
       privateContextSessionIds: ['same-session-label', 'another-private'] }
     const cfg = createConfigView({ config, profileDir: profile(name) })
-    const db = openMemory({ ...cfg, config, space: cfg.activeSpace })
-    t.after(() => { try { db.close() } catch {} })
+    const db = keep(openMemory({ ...cfg, config, space: cfg.activeSpace }))
     const persistedId = loadInstanceId(cfg.identityDir)
     const id = opts.id ?? persistedId
     cfg.initDiaryStore(db, id)
@@ -171,14 +185,12 @@ test('dedicated custom databases work independently; neither copies nor shared f
 })
 
 test('physical aliases cannot share a diary and a new hard link revokes active approval', {skip:process.platform === 'win32'}, t => {
-  const root = mkdtempSync(join(tmpdir(), 'whale-diary-alias-'))
-  t.after(() => rmSync(root,{ recursive:true,force:true }))
+  const { root, keep } = diaryFixture(t, 'whale-diary-alias-')
   const configFor = dir => ({memoryPath:dir,diary:{enabled:true,bindCustomStore:true},privateContextSessionIds:['approved']})
   const make = (profile,dir) => {
     const config = configFor(dir)
     const cfg = createConfigView({config,profileDir:join(root,profile)})
-    const db = openMemory({...cfg,config,space:cfg.activeSpace})
-    t.after(() => db.close())
+    const db = keep(openMemory({...cfg,config,space:cfg.activeSpace}))
     cfg.initDiaryStore(db,loadInstanceId(cfg.identityDir))
     return cfg
   }
