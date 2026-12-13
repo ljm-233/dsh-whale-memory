@@ -96,3 +96,24 @@ jobs:
         env:
           WHALE_DSH_BIN: ${{ runner.temp }}/whale-dsh/node_modules/@deepseek-ai/dsh/lib/bin.js
         run: npm run test:dsh
+
+  dsh-compaction-handover:
+    name: DSH RC.1 read-only handover
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Install pinned RC.1 and Playwright
+        run: npm install --prefix "$RUNNER_TEMP/whale-handover" --no-audit --no-fund --ignore-scripts @deepseek-ai/dsh@0.3.0-rc.1 playwright@1.61.1
+      - name: Install the test browser
+        run: '"$RUNNER_TEMP/whale-handover/node_modules/.bin/playwright" install --with-deps chromium'
+      - name: Verify native handover through Web with a local model fixture
+        env:
+          NODE_PATH: ${{ runner.temp }}/whale-handover/node_modules
+          WHALE_DSH_BIN: ${{ runner.temp }}/whale-handover/node_modules/@deepseek-ai/dsh/lib/bin.js
+        run: npm run test:dsh:handover

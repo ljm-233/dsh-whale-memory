@@ -1,0 +1,198 @@
+/** RC1 Web: two real compactions, native read-only handover, loopback model. */
+import assert from 'node:assert/strict'
+import {execFile,spawn} from 'node:child_process'
+import {createServer} from 'node:http'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
+import {join,resolve} from 'node:path'
+import {tmpdir} from 'node:os'
+import {fileURLToPath} from 'node:url'
+import {promisify} from 'node:util'
+import {setTimeout as sleep} from 'node:timers/promises'
+import {zstdDecompressSync} from 'node:zlib'
+import { createRequire } from 'node:module'
+
+assert.ok(process.env.WHALE_DSH_BIN)
+const chromium=createRequire(import.meta.url)('playwright').chromium
+const bin=resolve(process.env.WHALE_DSH_BIN)
+const repo=fileURLToPath(new URL('../',import.meta.url))
+const root=mkdtempSync(join(tmpdir(),'whale-web-recall-'))
+const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','default-workspace'), dshHome=join(root,'dsh')
+mkdirSync(cwd,{recursive:true})
+const seen=[]
+const mock=createServer(async(req,res)=>{
+  if(req.url==='/health'){res.writeHead(200).end(); return}
+  if(req.method!=='POST'||req.url?.split('?')[0]!=='/v1/messages'){res.writeHead(404).end();return}
+  let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2_000_000){res.writeHead(413).end();return}}
+  const payload=JSON.parse(raw)
+  seen.push(payload)
+  res.writeHead(200,{'Content-Type':'text/event-stream'})
+  const send=(type,x)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...x})+'\n\n')
+  send('message_start',{message:{id:'msg_fixture_'+seen.length,type:'message',role:'assistant',model:'fixture',content:[],
+   stop_reason:null,stop_sequence:null,usage:{input_tokens:9,output_tokens:0}}})
+  send('content_block_start',{index:0,content_block:{type:'text',text:''}})
+  send('content_block_delta',{index:0,delta:{type:'text_delta',text:'DSH_MOCK_OK'}})
+  send('content_block_stop',{index:0})
+  send('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:5}})
+  send('message_stop',{});res.end()
+})
+const listen=(srv)=>new Promise((ok,fail)=>{srv.once('error',fail);srv.listen(0,'127.0.0.1',ok)})
+const until=async(fn)=>{for(let i=0;i<80;i++){const r=await fn();if(r)return r;await sleep(200)}throw new Error('isolated readiness timeout')}
+let browser,page,child,shutdown
+try{
+ await listen(mock)
+ const relay='http://127.0.0.1:'+mock.address().port
+ const env={HOME:home,PATH:process.env.PATH,LANG:'C.UTF-8',TERM:'dumb',TZ:'UTC',DSH_HOME:dshHome,
+  DSH_TELEMETRY_DISABLED:'1',DSH_TELEMETRY_MODE:'DISABLED',NO_PROXY:'127.0.0.1,localhost',
+  DEEPSEEK_BASE_URL:relay+'/v1',DEEPSEEK_API_KEY:'not-a-credential',EMBED_URL:relay}
+ const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,timeout:35000,maxBuffer:2_000_000})
+ const version=(await run([bin,'--version'])).stdout.trim()
+ assert.match(version,/0\.3\.0-rc\.1/)
+ const profile=join(dshHome,'profiles','web')
+ await run([bin,'--profile','web','--dump-config'])
+ await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
+ writeFileSync(join(cwd,'INDEX.md'),'# 开机\nINDEX_NAV_CHECK_ONLY\n')
+ mkdirSync(join(cwd,'db'));writeFileSync(join(cwd,'db','HANDOVER.md'),'HANDOVER_NAV_CHECK_ONLY\n')
+ const config={memoryCardEnabled:false,moodEnabled:false,moodChatLine:false,privateContextSessionIds:[],
+  compactionHandoverEnabled:true,compactionHandoverSessionIds:[],compactionHandoverRoot:cwd,
+  compactionHandoverCatalog:[{role:'guide',path:'INDEX.md'},{role:'handover',path:'db/HANDOVER.md',section:'当前状态'}],
+  archive:{enabled:false,notify:false},night:{enabled:false},diary:{enabled:false},backup:{enabled:false}}
+ const patch=extra=>writeFileSync(join(profile,'cordis.patch.yml'),
+  '- id: session-log-deepseek\n  config: {enabled: false}\n- id: compaction-basic\n  config: {retainTokens: 64}\n- id: dsh-whale-memory\n  config: '+JSON.stringify({...config,...extra})+'\n')
+ patch({})
+ const probe=createServer();await listen(probe);const port=probe.address().port;await new Promise(ok=>probe.close(ok))
+ child=spawn(process.execPath,[bin,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd,stdio:['ignore','pipe','ignore']})
+ shutdown=new Promise(ok=>{child.once('close',ok);child.once('error',ok)})
+ let stdout=''
+ child.stdout.setEncoding('utf8').on('data',x=>{stdout=(stdout+x).slice(-32000)})
+ const url=await until(()=>stdout.match(/dsh web: (https?:\/\/\S+)/)?.[1])
+ const origin='http://127.0.0.1:'+port
+ assert.equal(new URL(url).origin,origin)
+ browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
+ page=await browser.newPage({viewport:{width:1200,height:920}})
+ await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
+ await page.goto(url,{waitUntil:'domcontentloaded'})
+ const continueButton=page.locator('button:not([disabled])').filter({hasText:/^Continue$/}).first()
+ await continueButton.waitFor({state:'visible',timeout:5000}).catch(()=>undefined)
+ for(let i=0;i<4 && await continueButton.isVisible();i++){
+  await continueButton.click({timeout:1200}).catch(err=>{if(!/Timeout/.test(err.message))throw err})
+  await sleep(350)
+ }
+ const workspace=page.getByRole('button',{name:'Choose workspace',exact:true}).first()
+ if(await workspace.isVisible()){
+   await workspace.click()
+   await page.getByRole('button',{name:'Home',exact:true}).click({timeout:5000})
+   await page.getByRole('button',{name:'Open',exact:true}).click({timeout:6000})
+ }
+ const status=()=>page.evaluate(async()=>{
+   const r=await fetch('/dsh-whale-memory/status')
+   return r.ok?(await r.json().catch(()=>null)):null
+ })
+ await until(async()=>Boolean((await status())?.context))
+ const editor=page.locator('[contenteditable=true],textarea').filter({visible:true}).last()
+ await editor.fill('WEB_RECALL_SETUP',{timeout:8000})
+ await editor.press('Enter')
+ await page.getByText('DSH_MOCK_OK',{exact:true}).first().waitFor({timeout:16000})
+ const locator=()=> {
+   const sr=join(dshHome,'sessions')
+   if(!existsSync(sr))return
+   const files=readdirSync(sr,{recursive:true,withFileTypes:true}).filter(x=>x.isFile()&&x.name==='session.v4.jsonl.zstd')
+   for(const f of files){
+      const rows=zstdDecompressSync(readFileSync(join(f.parentPath,f.name)),{maxOutputLength:4_000_000})
+        .toString().trim().split('\n').map(JSON.parse)
+      if(rows.some(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data?.content?.some(x=>x.text==='WEB_RECALL_SETUP')))
+        return {sid:rows[0].id,events:rows}
+   }
+ }
+ const {sid}=await until(locator)
+ assert.match(sid,/^session-[a-f0-9-]+$/i)
+ async function slash(line){
+   const n=locator().events.filter(e=>e.type==='command/done').length
+   await editor.fill(line)
+   await editor.press('Enter')
+   if((locator().events.filter(e=>e.type==='command/done').length)===n && (await editor.textContent().catch(()=>''))?.trim()===line) await editor.press('Enter')
+   return until(()=>{const es=locator().events.filter(e=>e.type==='command/done');return es.length>n?es.at(-1):null})
+ }
+ {
+   const before=seen.length
+   const denied=await slash('/whale-handover')
+   assert.equal(denied.data.kind,'error')
+   assert.match(denied.data.text,/没有获准/)
+   assert.equal(seen.length,before)
+ }
+ patch({compactionHandoverSessionIds:[sid]})
+ {
+   await until(async()=>/未找到最近成功/.test((await slash('/whale-handover')).data.text))
+   assert.equal((await status())?.context?.approvedContextSessions,0)
+ }
+ const counts=()=>locator()?.events??[]
+ const say=async text=>{
+   const n=counts().filter(e=>e.type==='turn/end').length
+   await editor.fill(text);await editor.press('Enter')
+   await until(()=>counts().filter(e=>e.type==='turn/end').length>n)
+   const hit=seen.filter(w=>w.messages?.some(m=>m.role==='user'&&m.content?.some(b=>b.type==='text'&&b.text===text))).at(-1)
+   assert.ok(hit,'captured model payload for selected synthetic turn')
+   return hit
+ }
+ const compact=async ()=>{
+   const n=counts().filter(e=>e.type==='command/done').length
+   await editor.fill('/compact')
+   await editor.press('Enter')
+   if((counts().filter(e=>e.type==='command/done').length)===n && (await editor.textContent().catch(()=>''))?.trim()==='/compact') await editor.press('Enter')
+   const ev=await until(()=>{const es=counts().filter(e=>e.type==='command/done');return es.length>n?es.at(-1):null})
+   const run=counts().find(e=>e.type==='command/run'&&e.data?.commandId===ev.data?.commandId)
+   assert.equal(run?.data.name,'compact')
+   const summary=counts().find(e=>e.type==='compaction/summary'&&e.data?.sourceCommandId===ev.data?.commandId)
+   assert.ok(summary,'actual compact has no summary: '+String(ev.data?.text??''))
+   const finish=counts().find(e=>e.type==='compaction/end'&&e.data?.compactionId===summary.data?.compactionId)
+   assert.ok(finish&&!finish.data?.error,'actual compact did not finish')
+   return {summarySeq:summary.seq,endSeq:finish.seq}
+ }
+ const traces=[]
+ for(let block=1;block<=2;block++){
+   for(let i=0;i<3;i++) await say('继续修虚构项目第'+block+'段第'+i+'步：'+('修订目录，核对交接并记录变更。'.repeat(40)))
+   const c=await compact()
+   writeFileSync(join(cwd,'db','HANDOVER.md'),[
+     '# 旧介绍','OLD_HEADER_DO_NOT_DISPLAY',('旧导言。'.repeat(550)),
+     '## 当前状态','- 当前任务：HANDOVER_TASK_'+block,'- 停在哪：HANDOVER_STOP_'+block,'- 下一步：HANDOVER_NEXT_'+block,
+     '## 历史','OLD_HISTORY_DO_NOT_DISPLAY',
+   ].join('\n'))
+   const chat=await say(block===1?'你好':'嗨')
+   assert.doesNotMatch(JSON.stringify(chat.messages.at(-1)),/压缩接续 #/)
+   {
+     const before=seen.length
+     const endCount=counts().filter(e=>e.type==='turn/end').length
+     await editor.fill('那接下来呢？');await editor.press('Enter')
+     await until(()=>counts().filter(e=>e.type==='turn/end').length>endCount)
+     assert.equal(seen.length,before,'ambiguous text reached the model')
+     const eventsBefore=counts().at(-1).seq
+     const shown=await slash('/whale-handover')
+     assert.equal(shown.data.kind,'success')
+     assert.equal(shown.data.sourceEventSeq,c.endSeq)
+     assert.match(shown.data.text,/INDEX_NAV_CHECK_ONLY/)
+     for(const field of ['TASK','STOP','NEXT'])assert.match(shown.data.text,new RegExp('HANDOVER_'+field+'_'+block))
+     assert.doesNotMatch(shown.data.text,/OLD_HEADER|OLD_HISTORY/)
+     await page.getByText('压缩交接 #'+c.endSeq+'（只读）',{exact:false}).first().waitFor({timeout:5000})
+     const repeat=await slash('/whale-handover')
+     assert.match(repeat.data.text,/本轮已查看/)
+     assert.doesNotMatch(repeat.data.text,/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:NAV_CHECK_ONLY|TASK|STOP|NEXT)/)
+     assert.equal(seen.length,before)
+     assert.ok(!counts().some(e=>e.seq>eventsBefore&&['turn/start','tool/call','request/header'].includes(e.type)))
+     traces.push({...c,excerptOnce:true,ambiguousModelRequests:0,commandModelRequests:0,commandToolCalls:0})
+   }
+ }
+ const resumed=await say('继续盘点这个仓库')
+ assert.doesNotMatch(JSON.stringify(resumed),/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:NAV_CHECK_ONLY|TASK|STOP|NEXT)/)
+ assert.equal(traces.length,2)
+ console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,externalProviderRequests:0}))
+
+}catch(e){
+ const safe=String(e?.message??e).replace(/token=[^&\s]+/g,'token=[redacted]')
+ console.error(safe)
+ if(page) console.error((await page.locator('body').innerText().catch(()=>'' )).slice(-1300))
+ process.exitCode=1
+}finally{
+ await browser?.close()
+ if(child&&shutdown){child.kill('SIGTERM');const k=setTimeout(()=>child.kill('SIGKILL'),4000);await shutdown;clearTimeout(k)}
+ mock.closeAllConnections(); await new Promise(ok=>mock.close(ok))
+ rmSync(root,{recursive:true,force:true})
+}
