@@ -168,7 +168,7 @@ put('也不知道谁说的', '', t0 - 6000)
       writeHead(code) { this.status = code; return this },
       end(body) { ok({ status: this.status, body: body === undefined ? undefined : JSON.parse(body) }) },
     }
-    handler(req, res)
+    handler(req, res, { principal: { kind: 'owner' } })
   })
 
   const ok1 = await call('/dsh-whale-memory/people', 'GET', '?limit=2&space=default')

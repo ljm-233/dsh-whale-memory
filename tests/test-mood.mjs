@@ -451,7 +451,7 @@ const call = (routes, path, query = '') => new Promise((ok) => {
     writeHead(code) { this.status = code; return this },
     end(body) { ok({ status: this.status, body: body === undefined ? undefined : JSON.parse(body) }) },
   }
-  handler({ method: 'GET', url: path + query }, res)
+  handler({ method: 'GET', url: path + query }, res, { principal: { kind: 'owner' } })
 })
 
 test('GET /mood：空库返回 {days:[],recent:[]}，参数越界截断不报错', async () => {

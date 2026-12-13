@@ -88,7 +88,7 @@ const call = (path, method = 'GET', query = '') => new Promise((ok) => {
     writeHead(code) { this.status = code; return this },
     end(body) { ok({ status: this.status, body: body === undefined ? undefined : JSON.parse(body) }) },
   }
-  handler(req, res)
+  handler(req, res, { principal: { kind: 'owner' } })
 })
 
 // ---- 先往库里放三条：两条冷区、一条热区 ----
@@ -119,7 +119,7 @@ const post = (path, body) => new Promise((ok) => {
     writeHead(code) { this.status = code; return this },
     end(payload) { ok({ status: this.status, body: payload === undefined ? undefined : JSON.parse(payload) }) },
   }
-  handler(req, res)
+  handler(req, res, { principal: { kind: 'owner' } })
 })
 
 // ---- status ----
@@ -532,7 +532,7 @@ if (approvedTools.size === 0 && process.env.WHALE_REQUIRE_TOOL_TEST !== '1') {
     assert.equal(typeof body.install.running, 'string', '要报运行中的版本号')
     assert.ok('admit' in body && 'days' in body.admit, '取舍影子统计要跟着 status 出来')
   } }
-  await handler({ method: 'GET', url: '/dsh-whale-memory/status' }, res)
+  await handler({ method: 'GET', url: '/dsh-whale-memory/status' }, res, { principal: { kind: 'owner' } })
   // 再挂一次：幂等，不会重复插
   apply(ctx2, { memoryPath: nextDir, preferencePath: join(nextDir, 'PREFERENCE.md') })
   const db2 = new DatabaseSync(join(nextDir, 'memory.db'))
