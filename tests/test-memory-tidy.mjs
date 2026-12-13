@@ -15,7 +15,7 @@ const { DatabaseSync } = await import('node:sqlite')
 const { mkdtempSync } = await import('node:fs')
 const { tmpdir } = await import('node:os')
 const { join } = await import('node:path')
-const { tidyMemory, ensureHitColumns } = await import('../lib/tidy.mjs')
+const { tidyMemory, ensureHitColumns, recomputeTiers } = await import('../lib/tidy.mjs')
 const { vecToBlob, blobToVec } = await import('../lib/vector.mjs')
 const { numCfg } = await import('../lib/shared.mjs')
 const { HOT_ZONE_MAX, HOT_PROMOTE_WEIGHT, TIER_PENALTY } = await import('../lib/constants.mjs')
@@ -53,7 +53,7 @@ const makeDb = () => {
 const ins = (db, row) => {
   db.prepare('INSERT INTO entries (u,a,t,w,emo,vec,hot,space,tier) VALUES (?,?,?,?,?,?,?,?,?)')
     .run(row.u, row.a ?? '嗯', row.t ?? now, row.w ?? 1, JSON.stringify(row.emo ?? []),
-      row.vec ?? null, row.hot ?? 0, 'default', row.tier ?? 0)
+      row.vec ?? null, row.hot ?? 0, row.space ?? 'default', row.tier ?? 0)
   return Number(db.prepare('SELECT last_insert_rowid() AS id').get().id)
 }
 const count = (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n)
@@ -181,6 +181,49 @@ const fakeEmbed = async (texts) => texts.map(() => Float32Array.from({ length: 5
     now, embedTexts: async () => null, hotMax: 3, config: { hotZoneMax: 9999 },
   })
   check('命令行参数优先于 config', r2.hotAfter === 3, `${r2.hotAfter}`)
+}
+
+// Both maintenance paths rank per space; a scoped nightly run changes only its own rows.
+{
+  const db = makeDb()
+  try {
+    ins(db,{u:'A hot',space:'a',w:2,hot:1})
+    ins(db,{u:'A other',space:'a',w:1,hot:1})
+    ins(db,{u:'B hot',space:'b',w:15,hot:1})
+    ins(db,{u:'B other',space:'b',w:14,hot:1})
+    const rows=()=>db.prepare('SELECT u,hot,tier FROM entries ORDER BY id').all()
+    const start=JSON.stringify(rows())
+    db.exec('PRAGMA query_only=ON')
+    const preview=await tidyMemory(db,{now,hotMax:1,dryRun:true})
+    db.exec('PRAGMA query_only=OFF')
+    check('CLI 分层预览只读，两空间各留一条',preview.hotAfter===2 && preview.demoted===2 && JSON.stringify(rows())===start)
+    const actual=await tidyMemory(db,{now,hotMax:1})
+    check('整理结果与预览一致，降级同步 tier',actual.hotAfter===2 && rows().filter(row=>row.hot===1).map(row=>row.u).join(',')==='A hot,B hot' &&
+      rows().every(row=>row.tier===(row.hot?0:1)))
+    const beforeB=JSON.stringify(rows().slice(2))
+    recomputeTiers(db,2,{space:'a'})
+    check('夜班重算只改目标空间',rows().slice(0,2).every(row=>row.hot===1) && JSON.stringify(rows().slice(2))===beforeB)
+    recomputeTiers(db,1)
+    check('启动重新分层仍按空间独立限额',rows().filter(row=>row.hot===1).map(row=>row.u).join(',')==='A hot,B hot')
+  } finally {db.close()}
+}
+
+{
+  const {createWriter}=await import('../lib/writer.mjs')
+  const db=makeDb()
+  try {
+    ins(db,{u:'A old',space:'a',w:1,hot:1})
+    ins(db,{u:'B hot',space:'b',w:10,hot:1})
+    ins(db,{u:'B cold',space:'b',w:4,hot:0,tier:1})
+    const readOther=()=>db.prepare("SELECT u,w,hot,tier FROM entries WHERE space='b' ORDER BY id").all()
+    const before=JSON.stringify(readOther())
+    const writer=createWriter({db,space:()=> 'a',hotMax:()=>1,embed:async()=>[]})
+    writer.setUser('A latest synthetic turn','','session-A')
+    await writer.flush('session-A')
+    check('普通写入限制本空间热区且不衰减其他空间',JSON.stringify(readOther())===before &&
+      db.prepare("SELECT COUNT(*) AS n FROM entries WHERE space='a' AND hot=1").get().n===1)
+    check('普通写入时被降温条目同步 tier',db.prepare("SELECT COUNT(*) AS n FROM entries WHERE space='a' AND hot=0 AND tier=1").get().n===1)
+  } finally {db.close()}
 }
 
 console.log(`\n${pass} 通过，${fail} 失败`)

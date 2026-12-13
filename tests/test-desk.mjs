@@ -3,11 +3,12 @@
  * 跑法：node tests/test-desk.mjs
  */
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync, utimesSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildDesk, compressLadder, byteLen, deskCounts, readPromises } from '../lib/desk.mjs'
 import { createNightly } from '../lib/nightly.mjs'
+import { createNightlyTick } from '../lib/domain/heartbeat.mjs'
 import { DESK_TOTAL_BYTES, DESK_MATTERS_BYTES } from '../lib/constants.mjs'
 
 let pass = 0
@@ -104,6 +105,55 @@ check('自证给得出日志路径', String(self.logFile).endsWith('.md'))
 // 6) 约：手写文件读得到
 writeFileSync(join(dir, '约.md'), '- 约：不自动删除\n', 'utf8')
 check('约读得到', readPromises(dir).includes('不自动删除'))
+
+// 7) Fail one required artifact, retry, then reopen the SQLite file and restart the scheduler.
+{
+  const fixture = join(dir,'night-restart.db')
+  const artifactRoot = join(dir,'restart-case')
+  const day = '2026-11-02'
+  const dayKeyOf = () => day
+  const at = new Date(2026,10,2,22,10)
+  const cfg = {
+    nightEnabled:()=>true, nightHour:()=>22, nightMinute:()=>5, activeSpace:()=> 'default',
+  }
+  const reports = []
+  const tickFor = nightly => createNightlyTick({nightly,cfg,dayKeyOf,log:(_m,detail)=>reports.push(detail)})
+  const dayPath = join(artifactRoot,'记忆本','日档',day+'.md')
+  db.prepare('VACUUM INTO ?').run(fixture)
+  const nightDb = new DatabaseSync(fixture)
+  nightDb.prepare("DELETE FROM meta WHERE k LIKE 'nightlyCompletedV1:%'").run()
+  try {
+    mkdirSync(dayPath,{recursive:true}) // Synthetic file sink failure, portable on Windows.
+    const implementation = createNightly({db:nightDb,memoryDir:artifactRoot,dayKeyOf})
+    implementation.rebuildDesk()
+    check('单独重建桌面页不算夜班完成',implementation.selfCheck().lastRun===''&&!implementation.hasCompleted(day))
+    const tick=tickFor(implementation)
+    tick(at)
+    check('日档未写成不报完成',reports.length===1 && !implementation.hasCompleted(day) && implementation.selfCheck().lastRun==='')
+    rmSync(dayPath,{recursive:true})
+    tick(at)
+    check('产物恢复后同日可以重试完成',implementation.hasCompleted(day) && implementation.selfCheck().lastRun===String(at.getTime()))
+    check('完成凭证不跨空间',!implementation.hasCompleted(day,'other'))
+  } finally { nightDb.close() }
+  const reopened = new DatabaseSync(fixture)
+  try {
+    const logPath=join(artifactRoot,'日志',day+'.md')
+    const before=readFileSync(logPath,'utf8')
+    let realRuns=0
+    const implementation=createNightly({db:reopened,memoryDir:artifactRoot,dayKeyOf,backupNow(){realRuns++;return {ok:true}}})
+    tickFor(implementation)(at)
+    check('重开 SQLite 与新调度器后不重复写日志或备份',realRuns===0 && readFileSync(logPath,'utf8')===before)
+  } finally { reopened.close() }
+  const failureDb = new DatabaseSync(fixture)
+  try {
+    let attempts=0
+    const dayKeyOf = () => '2026-11-03'
+    const nightly=createNightly({db:failureDb,memoryDir:join(dir,'failed-backup-case'),dayKeyOf,backupNow(){attempts++;return {ok:false,reason:'verify-failed'}}})
+    const tick=createNightlyTick({nightly,cfg,dayKeyOf,log(){}})
+    tick(at);tick(at)
+    check('真实备份失败不记完成，当前调度器不自动反复备份',attempts===1 && !nightly.hasCompleted(dayKeyOf()))
+  } finally { failureDb.close() }
+}
 
 rmSync(dir, { recursive: true, force: true })
 console.log(`\n${pass} 通过，${fail} 失败`)

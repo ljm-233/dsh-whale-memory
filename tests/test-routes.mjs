@@ -110,7 +110,7 @@ db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(source.lastInsertRo
 db.close()
 
 /** 调一个端点并带上 JSON body。 */
-const post = (path, body, { query = '', raw } = {}) => new Promise((ok) => {
+const post = (path, body, { query = '', raw, peer = routePeer, beforeEnd } = {}) => new Promise((ok) => {
   const handler = routes.get(path)
   assert.ok(handler, `没有注册 ${path}`)
   const req = {
@@ -118,7 +118,7 @@ const post = (path, body, { query = '', raw } = {}) => new Promise((ok) => {
     url: path + query,
     on(event, cb) {
       if (event === 'data') cb(raw ?? JSON.stringify(body ?? {}))
-      if (event === 'end') cb()
+      if (event === 'end') { beforeEnd?.(); cb() }
     },
   }
   const res = {
@@ -126,9 +126,27 @@ const post = (path, body, { query = '', raw } = {}) => new Promise((ok) => {
     writeHead(code) { this.status = code; return this },
     end(payload) { ok({ status: this.status, body: payload === undefined ? undefined : JSON.parse(payload) }) },
   }
-  handler(req, res, routePeer)
+  handler(req, res, peer)
 })
 
+// Consolidation is owner-only; defaults and malformed bodies never reach writable work.
+{
+  const path = '/dsh-whale-memory/consolidate'
+  assert.equal((await post(path, {dry:true}, {peer: {principal: {kind:'guest'}}})).status, 403)
+  const lifetime = new AbortController()
+  const peer = { principal: { kind:'owner' }, signal: lifetime.signal }
+  assert.equal((await post(path, {dry:true}, {peer, beforeEnd: () => lifetime.abort()})).status, 403)
+  for(const raw of ['{', 'null', '[]', '{"dry":"true"}', '{"batch":0}', '{"batch":101}']) {
+    assert.equal((await post(path,{}, {raw})).status,400)
+  }
+  assert.equal((await post(path,{}, {raw:'{"note":"'+ '字'.repeat(23000) +'"}'})).status,413)
+  const before = existsSync(join(dir,'backups')) ? readdirSync(join(dir,'backups')) : []
+  const implicit = await post(path,{})
+  assert.equal(implicit.status,200)
+  assert.equal(implicit.body.skipped,'too-few')
+  assert.deepEqual(existsSync(join(dir,'backups')) ? readdirSync(join(dir,'backups')) : [],before)
+  console.log('OK 梳理预览鉴权与请求校验')
+}
 // ---- status ----
 {
   const { status, body } = await call('/dsh-whale-memory/status')
