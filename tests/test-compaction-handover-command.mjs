@@ -80,3 +80,42 @@ test('invalid registered progress is not consumed and can be corrected in the sa
  assert.match(shown.text,/下一步："核对回执"/)
  assert.match((await run(command,session)).text,/本轮已查看/)
 })
+
+test('Web reminder is a sequence only, once available until the verified receipt',async t=>{
+ const {createCompactionReminder}=await import('../lib/surface/compaction-reminder.mjs')
+ const events=transaction(3,'first')
+ let enabled=true, allowed=[id], reads=0
+ let session={id,header:{isSeeded:false},seq:6,readEvents:(start,end)=>{
+  reads++;return events.filter(x=>x.seq>=start&&x.seq<end)
+ }}
+ const read=createCompactionReminder({enabled:()=>enabled,sessionIds:()=>allowed,getSession:()=>session})
+ assert.equal(await read('session-ee'),null)
+ assert.equal(reads,0)
+ assert.equal(await read(id),5);assert.equal(await read(id),5)
+ assert.equal(reads,1,'same session revision is not reread')
+ enabled=false;assert.equal(await read(id),null);assert.equal(reads,1);enabled=true
+ events.push(invocation(6),result(7,5));session.seq=8
+ assert.equal(await read(id),null)
+ events.push(...transaction(8,'second'));session.seq=11
+ assert.equal(await read(id),10)
+ allowed=[];assert.equal(await read(id),null)
+ allowed=[id]
+ session={...session,header:{isSeeded:true}}
+ assert.equal(await read(id),null)
+})
+
+test('Web reminder is suppressed for abort, session replacement or revocation during read',async()=>{
+ const {createCompactionReminder}=await import('../lib/surface/compaction-reminder.mjs')
+ for(const kind of ['abort','replace','revoke']){
+  const abort=new AbortController()
+  let allowed=[id], release
+  let session={id,header:{isSeeded:false},seq:6,readEvents:()=>new Promise(ok=>{release=ok})}
+  const read=createCompactionReminder({enabled:()=>true,sessionIds:()=>allowed,getSession:()=>session})
+  const result=read(id,abort.signal)
+  if(kind==='abort')abort.abort()
+  if(kind==='replace')session={...session}
+  if(kind==='revoke')allowed=[]
+  release(transaction(3,'first'))
+  assert.equal(await result,null)
+ }
+})
