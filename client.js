@@ -3011,6 +3011,51 @@ window.__ModuleLoader__.load({
 
       const Guarded = () => h(SectionBoundary, null, h(Panel))
 
+      const Reminder = ({ sessionId, execute }) => {
+        const [candidate, setCandidate] = React.useState(null)
+        const [busy, setBusy] = React.useState(false)
+        const [failedSeq, setFailedSeq] = React.useState(null)
+        const acknowledged = React.useRef(null)
+        React.useEffect(() => {
+          if (typeof sessionId !== 'string' || !execute) return
+          const request = new AbortController()
+          let timer
+          const refresh = async () => {
+            try {
+              const response = await fetch('/dsh-whale-memory/handover-reminder?session=' + encodeURIComponent(sessionId), {
+                cache: 'no-store', signal: request.signal,
+              })
+              const seq = response.ok ? (await response.json()).seq : null
+              if (!request.signal.aborted) setCandidate(Number.isSafeInteger(seq) && seq >= 0 ? { sessionId, seq } : null)
+            } catch { if (!request.signal.aborted) setCandidate(null) }
+            if (!request.signal.aborted) timer = setTimeout(refresh, 1600)
+          }
+          refresh()
+          return () => { request.abort(); clearTimeout(timer) }
+        }, [sessionId, execute])
+        if (!candidate || candidate.sessionId !== sessionId || acknowledged.current === candidate.seq) return null
+        return h('aside', { 'aria-label': '压缩交接提醒', style: { margin: '4px auto', fontSize: '13px' } },
+          h('span', null, '压缩完成。继续工作前，先看 INDEX 和交接。 '),
+          h('button', { type: 'button', disabled: busy, onClick: async () => {
+            setBusy(true); setFailedSeq(null)
+            try {
+              const result = await execute('/whale-handover')
+              if (result?.ok !== true || result.value?.result?.kind !== 'success') { setFailedSeq(candidate.seq); return }
+              acknowledged.current = candidate.seq
+              setCandidate(null)
+            } catch { setFailedSeq(candidate.seq) }
+            finally { setBusy(false) }
+          } }, failedSeq === candidate.seq ? '打开失败，再试一次' : '查看交接'))
+      }
+      if (typeof ctx.inject === 'function') ctx.inject(['remote.commands'], remoteCtx => slots.inject('conversation.input.dock', () => slots.register({
+        name: 'conversation.input.dock', id: NS + '-handover-reminder', order: 30,
+        inject: sessionId => {
+          const commands = remoteCtx.get('remote')?.commands
+          return { sessionId,
+            execute: typeof commands?.execute === 'function' ? line => commands.execute(sessionId, line, []) : null }
+        },
+      }, props => h(SectionBoundary, null, h(Reminder, { ...props, key: props.sessionId })))))
+
       slots.inject('settings.section', () => slots.register(
         { name: 'settings.section', id: NS, order: 60, label: () => '鲸娘记忆' },
         Guarded,

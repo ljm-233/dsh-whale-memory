@@ -11,8 +11,9 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createConsolidator, scheduleConsolidate, CONSOLIDATE_INTERVAL_MS } from '../lib/domain/consolidate.mjs'
+import { createConsolidateAll, createConsolidator, scheduleConsolidate, CONSOLIDATE_INTERVAL_MS } from '../lib/domain/consolidate.mjs'
 import { createBackup } from '../lib/core/backup.mjs'
+import { rebuildScenes } from '../lib/domain/scenes.mjs'
 
 let pass = 0
 let fail = 0
@@ -40,6 +41,8 @@ const makeDb = (name) => {
     CREATE TABLE scenes (topic TEXT PRIMARY KEY, body TEXT NOT NULL, entry_ids TEXT NOT NULL DEFAULT '[]',
       n INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, space TEXT NOT NULL DEFAULT 'default');
     CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE entities (name TEXT NOT NULL, space TEXT NOT NULL, n INTEGER, updated INTEGER, PRIMARY KEY (name,space));
+    CREATE TABLE edges (a TEXT NOT NULL, b TEXT NOT NULL, space TEXT NOT NULL, w INTEGER, updated INTEGER, PRIMARY KEY (a,b,space));
     CREATE TABLE stats (k TEXT PRIMARY KEY, v INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE daily_stats (day TEXT NOT NULL, k TEXT NOT NULL, v INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, k));
   `)
@@ -210,6 +213,83 @@ const flaky = (db, pattern, n) => {
   await consolidateNow()
   const after = readdirSync(join(root, 'backups')).filter((f) => /^memory-pre-consolidate-/u.test(f)).length
   check('每次梳理都新留一份，不覆盖', after === before + 1, `${before} → ${after}`)
+}
+
+// ---- A preview must work with SQLite write-protected and never request backup. ----
+for (const mode of ['no-llm','no-route','model-failed','model-ok']) {
+  const {db}=makeDb('dry-'+mode+'.db')
+  try {
+    for (const u of ['第一条','第二条','第三条']) ins(db,u)
+    db.exec('PRAGMA query_only=ON')
+    const {consolidateNow}=createConsolidator({
+      db, space:()=> 'default', backupNow(){ throw new Error('preview must not back up') },
+      bumpStat(){ throw new Error('preview must not update metrics') },
+      defaultRoute: mode==='no-route' ? ()=>null : noRoute,
+      getLlm:()=>mode==='no-llm' ? null : mode==='model-failed'
+        ? { async prepareCall() { throw new Error('model-fixture-failed') } }
+        : fakeLlm('{"merge":[],"drop":[],"insight":""}'),
+    })
+    const consolidate = createConsolidateAll({db,consolidateNow,space:()=> 'default'})
+    const r=await consolidate({dry:true})
+    check(mode+'：预览无写入且不建备份', r.dry===true && count(db)===3 &&
+      db.prepare('SELECT COUNT(*) AS n FROM meta').get().n===0 && (mode==='model-ok' ? r.count===3 : r.skipped==='preview-needs-model'), JSON.stringify(r))
+  } finally { db.close() }
+}
+
+// ---- Manual and fallback writes both keep the captured space. ----
+for (const model of [true,false]) {
+  const {db}=makeDb('space-'+model+'.db')
+  try {
+    const add=(space,text)=>Number(db.prepare('INSERT INTO entries(u,a,t,w,hot,space) VALUES(?,?,?,1,0,?)')
+      .run(text,'synthetic response',now,space).lastInsertRowid)
+    const removal=add('work','短')
+    add('work','work two'); add('work','work three')
+    const untouched=add('default','短')
+    add('default','OTHER_SPACE_MARKER'); add('default','other space three')
+    let selected='work', providerText=''
+    const resultText=JSON.stringify({merge:[],drop:[removal],insight:'work-only synthetic insight'})
+    const stream = async function* () { yield {type:'text-delta',text:resultText} }
+    const {consolidateNow}=createConsolidator({
+      db, space:()=>selected, backupNow:okBackup, defaultRoute:noRoute, bumpStat(){}, embed:async()=>[],
+      getLlm:()=>model ? { async prepareCall() {
+        selected='default'
+        return {config:{provider:'fixture',model:'fixture'},stream:async function*(args) {
+          providerText=JSON.stringify(args)
+          yield* stream()
+        } }
+      } } : null,
+    })
+    const r=await consolidateNow()
+    const read=id=>db.prepare('SELECT u,space FROM entries WHERE id=?').get(id)
+    check((model?'模型':'备用')+'：只写选定空间', !read(removal)&&read(untouched)?.space==='default'&&r.dropped===1, JSON.stringify(r))
+    if(model) {
+      check('模型请求不包含其他空间的材料', providerText.includes('work two') && !providerText.includes('OTHER_SPACE_MARKER'))
+      check('新规律留在原空间', db.prepare("SELECT space FROM entries WHERE u LIKE '（规律）%'").get()?.space==='work')
+    }
+  } finally { db.close() }
+}
+
+// ---- A writable run keeps derived records belonging to another space intact. ----
+{
+  const {db}=makeDb('derived-scope.db')
+  try {
+    for (const u of ['群里那个 bot 收不到消息怎么办','那个 bot 补丁又失效了','bot 的 wakeword 也要重打']) {
+      db.prepare("INSERT INTO entries(u,a,t,w,hot,space) VALUES(?,?,?,1,0,'work')").run(u,'synthetic',now)
+    }
+    rebuildScenes(db,{space:'work'})
+    const name=db.prepare("SELECT topic FROM scenes WHERE space='work' LIMIT 1").get()?.topic
+    check('测试库已产生可验证的同名场景',typeof name==='string')
+    if (name) db.prepare("UPDATE scenes SET space='default',body='default scene' WHERE topic=?").run(name)
+    db.prepare("INSERT INTO entities VALUES('default entity','default',3,?)").run(now)
+    db.prepare("INSERT INTO meta VALUES('persona','default persona')").run()
+    db.prepare("INSERT INTO scenes(topic,body,updated,space) VALUES('stale work','stale',?,'work')").run(now)
+    const consolidate=createConsolidateAll({db,space:()=> 'work',consolidateNow:async()=>({merged:0,dropped:1})})
+    await consolidate()
+    check('重建保留其他空间的同名场景',name && db.prepare("SELECT body FROM scenes WHERE topic=? AND space='default'").get(name)?.body==='default scene')
+    check('重建不改其他空间的图谱和画像',db.prepare("SELECT n FROM entities WHERE name='default entity' AND space='default'").get()?.n===3 &&
+      db.prepare("SELECT v FROM meta WHERE k='persona'").get()?.v==='default persona')
+    check('最大条目 ID 不变也清除旧场景',db.prepare("SELECT COUNT(*) AS n FROM scenes WHERE topic='stale work'").get().n===0)
+  } finally {db.close()}
 }
 
 // 清理
