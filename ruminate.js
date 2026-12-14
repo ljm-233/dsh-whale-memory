@@ -15,7 +15,7 @@
  *   node ruminate.js [--count 2] [--dry]
  */
 
-import { DatabaseSync } from 'node:sqlite'
+import { openMemoryWriterDb } from './lib/core/memory-writer-db.mjs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -100,10 +100,13 @@ async function main() {
     console.log('记忆库不存在，跳过')
     return 0
   }
-  // 和宿主抢同一把写锁：默认 timeout 是 0，一碰就 database is locked。
-  // 给 5 秒缓冲，并且失败时由下面的重试兜一层。
-  const db = new DatabaseSync(DB_PATH, { timeout: 5000 })
-  db.exec('PRAGMA busy_timeout = 5000')
+  // Opt in to the same writer registry as DSH and the other maintenance scripts.
+  // A preview only reads and does not take the writer lease.
+  const db = openMemoryWriterDb(DB_PATH, { timeout: 5000, readOnly: dry })
+  try { return await ruminate(db) } finally { db.close() }
+}
+
+async function ruminate(db) {
 
   // 只从冷区、且非联想产生的条目里挑
   const cold = db.prepare(`
@@ -114,7 +117,6 @@ async function main() {
 
   if (cold.length < 2) {
     console.log(`冷区记忆不足（${cold.length} 条），跳过`)
-    db.close()
     return 0
   }
 
@@ -145,7 +147,6 @@ async function main() {
   const e2 = pickEntity(p2.r.u)
   if (!e1 && !e2) {
     console.log('抽不到实体词，跳过')
-    db.close()
     return 0
   }
 
@@ -174,7 +175,6 @@ async function main() {
   if (dry) {
     console.log('DRY RUN，将写入：')
     for (const e of entries) console.log(' ', e.u)
-    db.close()
     return 0
   }
 
@@ -193,7 +193,6 @@ async function main() {
 
   console.log(`写入 ${entries.length} 条联想：`)
   for (const e of entries) console.log(' ', e.u)
-  db.close()
   return 0
 }
 

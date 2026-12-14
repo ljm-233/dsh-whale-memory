@@ -439,3 +439,58 @@ test('startup and all maintenance entries coordinate on paths with spaces, Unico
     finally {verify.close()}
   } finally { owner.close() }
 })
+
+
+test('the packaged ruminate command cooperates with an active writer; previews and cleanup are separate', t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'whale-ruminate-writer-')))
+  t.after(() => rmSync(root, { recursive:true, force:true }))
+  const lockDir = join(root, 'lease'), memoryDir = join(root, 'fish'), dbPath = join(memoryDir, 'memory.db')
+  const brokenPath = join(memoryDir, 'uninitialized.db')
+  mkdirSync(lockDir)
+  const seed = openMemory({ memoryDir, dbPath })
+  try {
+    const insert = seed.prepare('INSERT INTO entries(u,a,t,hot) VALUES (?, ?, ?, 0)')
+    insert.run('窗边看白鸟', '', 1)
+    insert.run('桥边看晚霞', '', 2)
+  } finally { seed.close() }
+  new DatabaseSync(brokenPath).close()
+
+  const envName = 'WHALE_MEMORY_WRITER_LEASE_DIR'
+  const previous = process.env[envName]
+  process.env[envName] = lockDir
+  t.after(() => {
+    if (previous === undefined) delete process.env[envName]
+    else process.env[envName] = previous
+  })
+
+  const cli = fileURLToPath(new URL('../ruminate.js', import.meta.url))
+  const invoke = (args = [], file = dbPath) => spawnSync(process.execPath, [cli, '--count', '1', ...args], {
+    env: { ...process.env, WHALE_DB:file, EMBED_URL:'http://127.0.0.1:0', NO_PROXY:'127.0.0.1,localhost' },
+    encoding:'utf8', timeout:10000, windowsHide:true,
+  })
+  const owner = openMemory({ memoryDir, dbPath })
+  try {
+    const busy = invoke()
+    assert.equal(busy.status, 1, busy.stderr)
+    assert.match(busy.stderr, /WHALE_WRITER_BUSY/u)
+    const preview = invoke(['--dry'])
+    assert.equal(preview.status, 0, preview.stderr)
+    assert.match(preview.stdout, /DRY RUN/u)
+    assert.equal(owner.prepare('SELECT COUNT(*) AS n FROM entries').get().n, 2)
+    assert.equal(readdirSync(lockDir).length, 1)
+  } finally { owner.close() }
+
+  const written = invoke()
+  assert.equal(written.status, 0, written.stderr)
+  assert.deepEqual(readdirSync(lockDir), [])
+  const verify = new DatabaseSync(dbPath, { readOnly:true })
+  try {
+    assert.equal(verify.prepare("SELECT COUNT(*) AS n FROM entries WHERE u LIKE '（联想）%'").get().n, 1)
+    assert.equal(verify.prepare("SELECT v FROM stats WHERE k='ruminated'").get().v, 1)
+  } finally { verify.close() }
+
+  const failed = invoke([], brokenPath)
+  assert.equal(failed.status, 1)
+  assert.match(failed.stderr, /no such table: entries/u)
+  assert.deepEqual(readdirSync(lockDir), [], 'a failed query must also close SQLite and return the lease')
+})

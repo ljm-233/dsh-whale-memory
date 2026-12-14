@@ -1,4 +1,4 @@
-/** Real RC1 Web host; all paths and messages are disposable. */
+/** Official RC.1/RC.2 Web host; all paths and messages are disposable. */
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -16,7 +16,7 @@ assert.ok(process.env.WHALE_DSH_BIN)
 const bin=resolve(process.env.WHALE_DSH_BIN)
 const repo=fileURLToPath(new URL('../',import.meta.url))
 const {chromium}=createRequire(import.meta.url)('playwright')
-const root=mkdtempSync(join(tmpdir(),'whale RC1 web #% '))
+const root=mkdtempSync(join(tmpdir(),'whale DSH web %# '))
 const home=join(root,'home'), dshHome=join(root,'dsh')
 const cwd=join(home,'Documents','deepseek-harness','default-workspace')
 const registry=join(root,'只用于测试的登记'), memoryDir=join(root,'临时记忆 #%')
@@ -78,7 +78,11 @@ try{
   DEEPSEEK_BASE_URL:loop+'/v1',DEEPSEEK_API_KEY:'isolated-placeholder',EMBED_URL:loop,
   WHALE_MEMORY_WRITER_LEASE_DIR:realpathSync.native(registry)}
  const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,timeout:45000,maxBuffer:2e6})
- assert.match((await run([bin,'--version'])).stdout,/0\.3\.0-rc\.1/)
+ const version=(await run([bin,'--version'])).stdout.trim()
+ assert.match(version,/^0\.3\.0-rc\.[12]$/, 'Unsupported host for writer restart verification')
+ if(process.env.WHALE_EXPECTED_DSH_VERSION){
+  assert.equal(version,process.env.WHALE_EXPECTED_DSH_VERSION,'wrong DSH binary for this lane')
+ }
  for(const name of ['web','contender']){
   await run([bin,'--profile',name,...(name==='web'?[]:['--from-default-profile','headless']),'--dump-config'])
   const path=join(dshHome,'profiles',name)
@@ -144,7 +148,7 @@ try{
  }finally{db.close()}
  await stop(reloaded)
  assert.deepEqual(readdirSync(registry),[])
- console.log('WEB_WRITER_RESTART_OK: second profile refused, completed turn stored once with embedding pending, lease released and same profile restarted')
+ console.log('WEB_WRITER_RESTART_OK version='+version+': second profile refused, completed turn stored once with embedding pending, lease released and same profile restarted')
 }finally{
  releaseEmbedding()
  for(const host of active){try{await stop(host,false)}catch{}}

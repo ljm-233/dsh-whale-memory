@@ -10,8 +10,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: whale-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A new commit may supersede an older run of the same PR, never another PR.
+  # Do not interrupt an accepted main push or a manual diagnostic in progress.
+  group: whale-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   portable:
@@ -23,13 +25,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
+          package-manager-cache: false
           node-version: 24
       - run: npm run test:portable
+      - run: node --test .github/scripts/ci-summary.test.mjs
       - name: Check plugin install rollback on Windows PowerShell 5.1
         if: runner.os == 'Windows'
         shell: powershell
@@ -40,16 +44,32 @@ jobs:
           node tests/test-install-rollback.mjs
           exit $LASTEXITCODE
 
+  node-minimum:
+    name: Node 22 minimum supported version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '22.19.0'
+      - name: Run the portable suite at the minimum Node 22 version
+        run: npm run test:portable
+
   settings-and-regression:
     name: Settings UI and full regression
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
+          package-manager-cache: false
           node-version: 24
       - name: Install UI test dependencies outside the checkout
         run: npm install --prefix "$RUNNER_TEMP/whale-ui" --no-audit --no-fund --ignore-scripts react@19.3.1 react-dom@19.3.1
@@ -73,6 +93,10 @@ jobs:
             assert.ok(paths.includes(path), `Missing entry: ${path}`)
           }
           assert.deepEqual(paths.filter(path => /\.bak(?:[-.]|$)/i.test(path)), [], 'Source backups must not ship')
+          for (const path of ['scripts/start-dsh.sh', 'scripts/protect.sh', 'lib/selfheal.mjs',
+            'scripts/patch-wakeword.py', 'scripts/patch-wakeword-cn.py', 'scripts/patch-botfilter.py', 'scripts/patch-botfilter2.py']) {
+            assert.ok(!paths.includes(path), `Retired maintenance file must not ship: ${path}`)
+          }
           JS
 
   dsh-host:
@@ -80,15 +104,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ['0.2.2-rc.5', '0.3.0-alpha.1']
+        dsh: ['0.2.2-rc.5', '0.3.0-alpha.1', '0.3.0-rc.2']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
+          package-manager-cache: false
           node-version: 24
       - name: Install pinned DSH host
         run: npm install --prefix "$RUNNER_TEMP/whale-dsh" --no-audit --no-fund "@deepseek-ai/dsh@${{ matrix.dsh }}"
@@ -98,27 +123,40 @@ jobs:
         run: npm run test:dsh
 
   dsh-compaction-handover:
-    name: DSH RC.1 read-only handover
+    name: DSH ${{ matrix.lane }} read-only handover
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: RC.1
+            dsh: '0.3.0-rc.1'
+          - lane: RC.2
+            dsh: '0.3.0-rc.2'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
+          package-manager-cache: false
           node-version: 24
-      - name: Install pinned RC.1 and Playwright
-        run: npm install --prefix "$RUNNER_TEMP/whale-handover" --no-audit --no-fund --ignore-scripts @deepseek-ai/dsh@0.3.0-rc.1 playwright@1.61.1
+      - name: Install pinned DSH and Playwright
+        env:
+          DSH_VERSION: ${{ matrix.dsh }}
+        run: npm install --prefix "$RUNNER_TEMP/whale-handover" --no-audit --no-fund --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" playwright@1.61.1
       - name: Install the test browser
         run: '"$RUNNER_TEMP/whale-handover/node_modules/.bin/playwright" install --with-deps chromium'
       - name: Verify native handover through Web with a local model fixture
         env:
+          WHALE_EXPECTED_DSH_VERSION: ${{ matrix.dsh }}
           NODE_PATH: ${{ runner.temp }}/whale-handover/node_modules
           WHALE_DSH_BIN: ${{ runner.temp }}/whale-handover/node_modules/@deepseek-ai/dsh/lib/bin.js
         run: npm run test:dsh:handover
       - name: Verify completed turns survive graceful headless exit
         env:
+          WHALE_EXPECTED_DSH_VERSION: ${{ matrix.dsh }}
           NODE_PATH: ${{ runner.temp }}/whale-handover/node_modules
           WHALE_DSH_BIN: ${{ runner.temp }}/whale-handover/node_modules/@deepseek-ai/dsh/lib/bin.js
         run: npm run test:dsh:durability
@@ -128,18 +166,19 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: whale
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tencent-connect/dsh-qqbot
           ref: 2ff091ccda0fef6467b184ccc0998768d461182b
           path: qqbot
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
+          package-manager-cache: false
           node-version: '24.24.0'
       - name: Build and test the pinned QQ adapter
         working-directory: qqbot
@@ -152,3 +191,33 @@ jobs:
           npm run build
           npm test -- src/transport/inbound.test.ts src/transport/outbound.test.ts src/transport/whale-shape.test.ts
           node ../whale/contrib/dsh-qqbot/verify-web-contract.mjs "$PWD" ../whale/client.js
+
+  run-summary:
+    name: CI outcome summary (informational)
+    needs: [portable, node-minimum, settings-and-regression, dsh-host, dsh-compaction-handover, qqbot-reply-shape]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 24
+      - name: Get job records, including successful jobs retained after a rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" > "$RUNNER_TEMP/whale-jobs.json"; then
+            printf '[]\n' > "$RUNNER_TEMP/whale-jobs.json"
+          fi
+      - name: Explain failures without overriding any test
+        env:
+          CI_LANE_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node .github/scripts/ci-summary.mjs "$RUNNER_TEMP/whale-jobs.json" >> "$GITHUB_STEP_SUMMARY"

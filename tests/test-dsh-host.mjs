@@ -177,6 +177,9 @@ try {
           await assert.rejects(invokeScript(script,...args), /WHALE_WRITER_BUSY/, script)
           assert.equal(readdirSync(registry).length,1)
         }
+        await assert.rejects(run(node, [join(repo, 'ruminate.js'), '--count', '1'],
+          { ...subprocessEnv, WHALE_DB:dbPath }), /WHALE_WRITER_BUSY/u, 'ruminate.js')
+        assert.equal(readdirSync(registry).length, 1)
         assert.match(await invokeScript('task-sync.mjs','--next',next,'--dry-run'), /dry-run/)
       }
       afterWriterExit = async () => {
@@ -200,7 +203,7 @@ try {
           assert.equal(readdirSync(registry).length,1)
         } finally { holder.close() }
         assert.deepEqual(readdirSync(registry),[])
-        console.log('OK coordinated startup: active DSH refused four maintenance writers; dry-run and post-close maintenance succeeded; a held lease also prevented DSH memory startup')
+        console.log('OK coordinated startup: active DSH refused five maintenance writers; dry-run and post-close maintenance succeeded; a held lease also prevented DSH memory startup')
       }
     }
     const output=await invoke(['--profile',name,'--json','--permission-mode','read-only','--approval-policy','never',prompt],subprocessEnv)

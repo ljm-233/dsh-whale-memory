@@ -40,7 +40,10 @@ try {
   const replay = (id, keyword, extra = []) => {
     const r = run([...defaults, '--id', String(id), ...extra], keyword)
     assert.equal(r.status, 0, r.stderr)
-    assert.equal(r.stderr, '')
+    // Node 22 emits this one runtime notice when loading node:sqlite.
+    // Keep the diagnostic's stderr contract strict for all other output.
+    const stderr = r.stderr.replace(/^\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\r?\n(?:\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\r?\n)?/gmu, '')
+    assert.equal(stderr, '')
     const result = JSON.parse(r.stdout)
     assert.equal(result.outcome, 'snapshot-replay')
     assert.deepEqual(Object.keys(result.replay).sort(), ['limit', 'outcome'])

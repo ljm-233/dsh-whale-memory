@@ -59,6 +59,10 @@ try {
     DEEPSEEK_BASE_URL:url+'/v1', DEEPSEEK_API_KEY:'synthetic-loopback-only',
     DSH_TELEMETRY_DISABLED:'1', DSH_TELEMETRY_MODE:'DISABLED', EMBED_URL:url, NO_PROXY:'localhost,127.0.0.1' }
   const run = (args) => promisify(execFile)(process.execPath, args, { cwd:root, env, timeout:40000 })
+  const version = (await run([bin, '--version'])).stdout.trim()
+  if (process.env.WHALE_EXPECTED_DSH_VERSION) {
+    assert.equal(version, process.env.WHALE_EXPECTED_DSH_VERSION, 'wrong DSH binary for this lane')
+  }
   await run([bin,'--profile',profile,'--from-default-profile','headless','--dump-config'])
   await run([join(repo,'scripts','install-local.mjs'),'--profile',profileDir])
   writeFileSync(join(profileDir,'cordis.patch.yml'), [
@@ -105,7 +109,7 @@ try {
     assert.equal(rows.length,1,'the completed turn must survive host disposal exactly once')
     assert.equal(rows[0].a,'DURABILITY_OK')
     assert.equal(db.prepare('SELECT count(*) AS n FROM entry_evidence WHERE entry_id=?').get(rows[0].id).n,2)
-    console.log('TURN_DURABILITY_OK: retained once at graceful exit; vector present = '+(rows[0].vecBytes !== null)
+    console.log(`TURN_DURABILITY_OK: retained once at graceful DSH ${version} exit; vector present = `+(rows[0].vecBytes !== null)
       +'; coordinated='+coordinated+'; cleanupFailureReported='+failCleanup)
   } finally { db.close() }
 } finally {
