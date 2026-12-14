@@ -11,7 +11,7 @@ const pin = Object.freeze({ instanceId: randomUUID(), storeId: randomUUID() })
 const marker = Object.freeze({ slot: 1, version: 1, ...pin })
 const canonicalTarget = Object.freeze({ state: 'existing', canonical: true, links: 1, physicalIdentity: Symbol() })
 
-function harness({ target = canonicalTarget, markers = [marker], checks = [true, true], error } = {}) {
+function harness({ target = canonicalTarget, markers = [marker], checks = [true, true, true], error } = {}) {
   const calls = []
   const handle = Object.freeze({})
   const adapter = {
@@ -104,7 +104,7 @@ test('verifier errors are redacted and a failed guard close is reported separate
 test('a valid pin initializes only the same guarded handle; initialization errors close it', () => {
   const h = harness()
   assert.deepEqual(h.run(), { status: 'admitted', connection: h.handle })
-  assert.deepEqual(h.calls, ['probe', 'open', 'guard', 'marker', 'guard', 'initialize'])
+  assert.deepEqual(h.calls, ['probe', 'open', 'guard', 'marker', 'guard', 'initialize', 'guard'])
   const failing = harness()
   const error = new Error('initialization failed')
   assert.throws(() => admitExistingStore({ pin, adapter: failing.adapter, initialize() { throw error } }), error)
@@ -143,4 +143,21 @@ test('existing synthetic SQLite data without an owner remains byte-identical', t
   assert.deepEqual(read, ['owner marker only', 'owner marker only'])
   assert.equal(sha(), before)
   assert.deepEqual(readdirSync(root), ['memory.db'])
+})
+
+test('a guard lost during initialization never transfers the connection', () => {
+  const h = harness({ checks: [true, true, false] })
+  assert.deepEqual(h.run(), { status: 'denied', reason: 'unverified-connection' })
+  assert.deepEqual(h.calls, ['probe', 'open', 'guard', 'marker', 'guard', 'initialize', 'guard', 'close'])
+})
+
+test('a failing post-initialization check is redacted, then closes the connection', () => {
+  const h = harness()
+  const guard = h.adapter.isGuardHeld
+  h.adapter.isGuardHeld = (...args) => {
+    if (h.calls.includes('initialize')) throw new Error('private test detail')
+    return guard(...args)
+  }
+  assert.deepEqual(h.run(), { status: 'denied', reason: 'verification-unavailable' })
+  assert.equal(h.calls.at(-1), 'close')
 })

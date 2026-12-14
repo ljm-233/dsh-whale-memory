@@ -142,7 +142,7 @@ node test-selfcheck.mjs
 
 ## 许可证
 
-MIT
+GPL-3.0-only，见 [LICENSE](LICENSE)。原有 MIT 声明见 [NOTICE](NOTICE)。
 
 ## 让模型自己翻群档
 
