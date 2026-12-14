@@ -19,6 +19,7 @@ const profileDir = mkdtempSync(join(tmpdir(), 'wm-routes-'))
 const dir = join(profileDir, 'whale-memory')
 const owner = { principal: { kind: 'owner' } }
 let connection
+let modelStream
 let routePeer = owner
 const routes = new Map()
 const tools = new Map()
@@ -46,8 +47,12 @@ const ctx = {
     if (deps.includes('systemPrompt')) {
       stub.systemPrompt = { section: () => {}, context: (c) => { contexts.set(c.name, c); return () => {} } }
     }
-    if (deps.includes('llm')) stub.llm = {}
-    if (deps.includes('agents')) stub.agents = { list: () => [] }
+    if (deps.includes('llm')) stub.llm = {
+      prepareCall: async () => ({ config: {}, stream: modelStream }),
+    }
+    if (deps.includes('agents')) stub.agents = {
+      list: () => modelStream ? [{ session: { requestContext: () => ({ provider: 'fixture', model: 'fixture' }) } }] : [],
+    }
     if (deps.includes('dshIm')) stub.dshIm = {}
     if (deps.includes('webServer')) {
       stub.webServer = { register: (route) => { routes.set(route.path, route.handler) } }
@@ -270,6 +275,20 @@ const post = (path, body, { query = '', raw, peer = routePeer, beforeEnd } = {})
   config.space = 'default'
 
   const path = '/dsh-whale-memory/diary'
+  const lifetime = new AbortController()
+  let modelFinished = false
+  modelStream = async function* () {
+    // Only a local mock runs. The owner peer expires while generation is pending.
+    lifetime.abort()
+    modelFinished = true
+    yield { type: 'text-delta', text: 'PRIVATE_GENERATION_FIXTURE' }
+  }
+  try {
+    const aborted = await post(path, { day: written.body.day }, { peer: { ...owner, signal: lifetime.signal } })
+    assert.equal(modelFinished, true)
+    assert.deepEqual(aborted, { status: 403, body: undefined })
+    assert.deepEqual((await call(path)).body, entries, 'aborted generation must not replace owner diary history')
+  } finally { modelStream = undefined }
   assert.equal((await call(path, 'GET', '?space=default&space=work')).status, 403)
   assert.equal((await post(path, { space: 'work' })).status, 403)
   assert.equal((await post(path, {}, { query: '?space=work' })).status, 403)

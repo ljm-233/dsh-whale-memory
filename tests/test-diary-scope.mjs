@@ -132,6 +132,9 @@ test('host turn tags only new user messages from an approved session in the defa
     await sample('private-fixture','APPROVED')
     await sample('other-fixture','UNAPPROVED')
     await sample('private-fixture','GROUP', () => ({conversationKey:'group:fixture'}))
+    await sample('private-fixture','GROUP_WITH_OPAQUE_ID', () => ({conversationKey:'group:dm-fixture'}))
+    await sample('private-fixture','GROUP_WITH_EXPLICIT_KIND', () => ({conversationKey:'qq:fixture',kind:'group'}))
+    await sample('private-fixture','PRIVATE', () => ({conversationKey:'c2c:fixture'}))
     config.space = 'work'
     await sample('private-fixture','OTHER_SPACE')
     config.space = 'default'
@@ -140,8 +143,8 @@ test('host turn tags only new user messages from an approved session in the defa
     config.diary.enabled = true
     revokeDuringEmbed = true
     await sample('private-fixture','REVOKED_BEFORE_WRITE')
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n,6)
-    assert.deepEqual(db.prepare('SELECT u FROM entries JOIN diary_entry_source ON id=entry_id').all().map(row => row.u), ['APPROVED'])
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n,9)
+    assert.deepEqual(db.prepare('SELECT u FROM entries JOIN diary_entry_source ON id=entry_id ORDER BY id').all().map(row => row.u), ['APPROVED','PRIVATE'])
   } finally { db.close(); rmSync(root,{recursive:true,force:true}) }
 })
 
