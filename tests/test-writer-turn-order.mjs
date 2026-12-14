@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHeartbeat } from '../lib/domain/heartbeat.mjs'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -101,9 +102,33 @@ test('a queued turn failing during graceful close does not lose the next complet
   db.exec("CREATE TRIGGER fixture_reject_close BEFORE INSERT ON entries WHEN new.u = '我叫深海小鲸甲' BEGIN SELECT RAISE(ABORT, 'fixture close write error'); END")
   const a = flush(before)
   const b = flush(after)
-  writer.stop()
+  assert.deepEqual(writer.stop(),{failed:1})
   assert.deepEqual(facts(),[after])
   slow.reject(new Error('late mock vector failure'))
   await Promise.all([a,b])
   assert.deepEqual(facts(),[after])
+})
+
+test('shutdown closes only after draining and reports a close failure once', () => {
+  const trace=[]
+  const cleanup=Object.assign(new Error('fixture close failure'),{code:'WHALE_WRITER_LEASE_CLEANUP_FAILED'})
+  const heartbeat=createHeartbeat({
+    db:{close(){trace.push('close');throw cleanup}},
+    cfg:{autoConsolidate:()=>false}, nightly:{}, dayKeyOf:()=>'', beforeClose(){trace.push('drain')},
+  })
+  assert.throws(heartbeat.dispose,error=>error===cleanup)
+  assert.doesNotThrow(heartbeat.dispose)
+  assert.deepEqual(trace,['drain','close'])
+})
+
+test('shutdown still closes after a drain failure and preserves both outcomes', () => {
+  const trace=[]
+  const closeError=new Error('fixture native close failure')
+  const heartbeat=createHeartbeat({
+    db:{close(){trace.push('close');throw closeError}},
+    cfg:{autoConsolidate:()=>false}, nightly:{}, dayKeyOf:()=>'', beforeClose(){trace.push('drain');return {failed:1}},
+  })
+  assert.throws(heartbeat.dispose,error=>error instanceof AggregateError
+    && error.errors[0]?.code==='WHALE_WRITER_DRAIN_FAILED' && error.errors[1]===closeError)
+  assert.deepEqual(trace,['drain','close'])
 })

@@ -12,7 +12,7 @@
  * 幂等：同一份 NEXT 跑两次，第二次三项计数都是 0。
  */
 import { existsSync, readFileSync } from 'node:fs'
-import { openDb } from '../lib/core/db-open.mjs'
+import { openMemoryWriterDb } from '../lib/core/memory-writer-db.mjs'
 import { ensureTaskTable, parseOpen, syncFromNext, stackTop } from '../lib/tasks.mjs'
 
 const argv = process.argv.slice(2)
@@ -49,7 +49,7 @@ if (!existsSync(dbPath)) {
   console.log('用 --db 指到已有的 memory.db（或先让插件启动一次建库）。')
   process.exit(0)
 }
-const db = openDb(dbPath, { timeout: 5000 })
+const db = openMemoryWriterDb(dbPath, { timeout: 5000 })
 ensureTaskTable(db)
 
 const r = syncFromNext(db, { nextPath, space })

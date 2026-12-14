@@ -18,6 +18,7 @@
  *
  * ⚠️ `--apply` 前先复制一份：`cp <your-memory.db> /tmp/p0/memory.db`。
  */
+import { openMemoryWriterDb } from '../lib/core/memory-writer-db.mjs'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -61,7 +62,7 @@ if (!existsSync(groupDb)) {
   process.exit(2)
 }
 
-const db = openDb(dbPath, apply || migrate ? { timeout: 5000 } : { readOnly: true, timeout: 5000 })
+const db = openMemoryWriterDb(dbPath, apply || migrate ? { timeout: 5000 } : { readOnly: true, timeout: 5000 })
 if (apply || migrate) ensureSpeakerColumns(db)
 
 const pcols = db.prepare("SELECT name FROM pragma_table_info('person')").all().map((c) => c.name)
@@ -139,3 +140,5 @@ if (apply) {
 } else {
   console.log('\n没有写库。要真写：先复制一份库，再加 --apply。')
 }
+
+db.close()

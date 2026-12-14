@@ -15,10 +15,10 @@
  *
  * ⚠️ `--apply` 前先把库复制一份：`cp <your-memory.db> /tmp/p0/memory.db`。
  */
+import { openMemoryWriterDb } from '../lib/core/memory-writer-db.mjs'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { openDb } from '../lib/core/db-open.mjs'
 import {
   GROUP_DB, WINDOW_MS, alignSpeaker, ensurePersonRow, ensureSpeakerColumns, readGroupWindow, regexSpeaker,
 } from '../lib/domain/speaker.mjs'
@@ -61,7 +61,7 @@ if (!existsSync(dbPath)) {
 }
 if (!existsSync(groupDb)) console.log(`群档不存在，只能走正则: ${groupDb}`)
 
-const db = openDb(dbPath, apply || migrate ? { timeout: 5000 } : { readOnly: true, timeout: 5000 })
+const db = openMemoryWriterDb(dbPath, apply || migrate ? { timeout: 5000 } : { readOnly: true, timeout: 5000 })
 // 只读打开时不能 ALTER；apply/--migrate 模式顺手把列补上（幂等，只加列不动数据）。
 if (apply || migrate) ensureSpeakerColumns(db)
 
