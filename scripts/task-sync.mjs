@@ -25,21 +25,16 @@ const dryRun = argv.includes('--dry-run')
 
 const nextPath = flagValue('next', '')
 const dbPath = flagValue('db', process.env.WHALE_DB ?? '')
-if (!dbPath || !nextPath) { console.error('请用 --db 和 --next 指定此实例的文件'); process.exit(2) }
+if (!nextPath || (!dryRun && !dbPath)) {
+  console.error(dryRun ? '请用 --next 指定要预演的任务文件' : '请用 --db 和 --next 指定此实例的文件')
+  process.exit(2)
+}
 const space = flagValue('space', 'default')
 
-if (!existsSync(dbPath)) {
-  console.log(`库不在这里：${dbPath}`)
-  console.log('用 --db 指到已有的 memory.db（或先让插件启动一次建库）。')
-  process.exit(0)
-}
 if (!existsSync(nextPath)) {
   console.log(`NEXT.md 不在这里：${nextPath}（用 --next 指定）`)
-  process.exit(0)
+  process.exit(dryRun ? 2 : 0)
 }
-
-const db = openDb(dbPath, { timeout: 5000 })
-ensureTaskTable(db)
 
 if (dryRun) {
   const md = readFileSync(nextPath, 'utf8')
@@ -49,6 +44,14 @@ if (dryRun) {
   process.exit(0)
 }
 
+if (!existsSync(dbPath)) {
+  console.log(`库不在这里：${dbPath}`)
+  console.log('用 --db 指到已有的 memory.db（或先让插件启动一次建库）。')
+  process.exit(0)
+}
+const db = openDb(dbPath, { timeout: 5000 })
+ensureTaskTable(db)
+
 const r = syncFromNext(db, { nextPath, space })
 console.log(`NEXT：${nextPath}`)
 console.log(`库：${dbPath}（空间 ${space}）`)
@@ -56,4 +59,4 @@ console.log(`未完成项 ${r.total} 条 → 插入 ${r.inserted} / 复活 ${r.r
 const top = stackTop(db, { space, limit: 3 })
 if (top.length > 0) console.log(`栈顶：${top.map((t) => `${t.title}(${t.status})`).join(' / ')}`)
 else console.log('栈顶：空')
-process.exit(0)
+db.close()
