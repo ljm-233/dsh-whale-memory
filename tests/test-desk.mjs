@@ -25,6 +25,8 @@ db.exec(`
       valid_from INTEGER NOT NULL DEFAULT 0, valid_until INTEGER);
   CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
   CREATE TABLE diary (day TEXT PRIMARY KEY, text TEXT NOT NULL, created_at INTEGER NOT NULL);
+  CREATE TABLE diary_source_scope(day TEXT PRIMARY KEY, approval TEXT NOT NULL);
+  CREATE TABLE scoped_diary (space TEXT, day TEXT, text TEXT, created_at INTEGER, PRIMARY KEY(space, day));
   CREATE TABLE scenes (topic TEXT PRIMARY KEY, body TEXT, entry_ids TEXT, n INTEGER, updated INTEGER, space TEXT NOT NULL DEFAULT 'default');
   CREATE TABLE entities (name TEXT NOT NULL, space TEXT NOT NULL DEFAULT 'default', n INTEGER, updated INTEGER, PRIMARY KEY (name, space));
   CREATE TABLE edges (a TEXT NOT NULL, b TEXT NOT NULL, space TEXT NOT NULL DEFAULT 'default', w INTEGER, updated INTEGER, PRIMARY KEY (a, b, space));
@@ -73,6 +75,17 @@ check('日档落盘', existsSync(join(dir, '记忆本', '日档', '2026-11-01.md
 check('最后自查落盘', existsSync(join(dir, '最后自查.txt')))
 check('日志有那行四数', readFileSync(join(dir, '日志', '2026-11-01.md'), 'utf8').includes('桌面页='))
 check('锁已放掉', !existsSync(join(dir, 'nightly.lock')))
+
+// 日档不复制任何私有日记。
+db.prepare('INSERT INTO diary VALUES(?,?,?)').run('2026-11-01','LEGACY_DIARY_MARKER',1)
+db.prepare('INSERT INTO scoped_diary VALUES(?,?,?,?)').run('default','2026-11-01','SCOPED_DIARY_MARKER',1)
+db.prepare('INSERT INTO diary_source_scope VALUES(?,?)').run('2026-11-01','fixture')
+for (const space of ['default', 'other']) {
+  const task = createNightly({db, memoryDir: dir, dayKeyOf: () => '2026-11-01', space: () => space})
+  task.run({at: new Date('2026-11-01T22:05:00')})
+  const page = readFileSync(join(dir, '记忆本', '日档', '2026-11-01.md'), 'utf8')
+  check(`夜班日记范围 ${space}`, !page.includes('LEGACY_DIARY_MARKER') && !page.includes('SCOPED_DIARY_MARKER'))
+}
 
 // 锁住时第二班退出，不硬跑
 const locked = createNightly({ db, memoryDir: dir, dayKeyOf: () => '2026-11-01', space: () => 'default' })

@@ -15,7 +15,13 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { apply } from '../lib/index.mjs'
 
-const dir = mkdtempSync(join(tmpdir(), 'wm-routes-'))
+const profileDir = mkdtempSync(join(tmpdir(), 'wm-routes-'))
+const dir = join(profileDir, 'whale-memory')
+const owner = { principal: { kind: 'owner' } }
+let connection
+let modelStream
+let modelPrepare
+let routePeer = owner
 const routes = new Map()
 const tools = new Map()
 const approved = { agent: { session: { id: 'route-fixture' } } }
@@ -35,14 +41,19 @@ const effect = (fn) => {
   return typeof dispose === 'function' ? dispose : () => {}
 }
 const ctx = {
+  get: name => name === 'profileContext' ? { dir: profileDir } : undefined,
   on: (name, fn) => { handlers.set(name, fn) },
   inject: (deps, cb) => {
-    const stub = { effect }
+    const stub = { effect, get: name => name === 'connection' ? connection : undefined }
     if (deps.includes('systemPrompt')) {
       stub.systemPrompt = { section: () => {}, context: (c) => { contexts.set(c.name, c); return () => {} } }
     }
-    if (deps.includes('llm')) stub.llm = {}
-    if (deps.includes('agents')) stub.agents = { list: () => [] }
+    if (deps.includes('llm')) stub.llm = {
+      prepareCall: async () => { await modelPrepare?.(); return { config: {}, stream: modelStream } },
+    }
+    if (deps.includes('agents')) stub.agents = {
+      list: () => modelStream ? [{ session: { requestContext: () => ({ provider: 'fixture', model: 'fixture' }) } }] : [],
+    }
     if (deps.includes('dshIm')) stub.dshIm = {}
     if (deps.includes('webServer')) {
       stub.webServer = { register: (route) => { routes.set(route.path, route.handler) } }
@@ -55,7 +66,8 @@ const ctx = {
   effect,
 }
 
-apply(ctx, { privateContextSessionIds: [approved.agent.session.id], memoryPath: dir, preferencePath: join(dir, 'PREFERENCE.md') })
+const config = { diary: { enabled: true }, privateContextSessionIds: [approved.agent.session.id], preferencePath: join(dir, 'PREFERENCE.md') }
+apply(ctx, config)
 
 // ---- 记忆卡：走 runtime-context，不再是每轮 prepend 的一条 user 消息 ----
 {
@@ -88,7 +100,7 @@ const call = (path, method = 'GET', query = '') => new Promise((ok) => {
     writeHead(code) { this.status = code; return this },
     end(body) { ok({ status: this.status, body: body === undefined ? undefined : JSON.parse(body) }) },
   }
-  handler(req, res, { principal: { kind: 'owner' } })
+  handler(req, res, routePeer)
 })
 
 // ---- 先往库里放三条：两条冷区、一条热区 ----
@@ -98,17 +110,18 @@ db.prepare('INSERT INTO entries(u,a,t,w,emo,hot) VALUES(?,?,?,?,?,?)')
   .run('冷区最近的一条', '好的', now, 5, '["tired"]', 0)
 db.prepare('INSERT INTO entries(u,a,t,w,emo,hot) VALUES(?,?,?,?,?,?)')
   .run('冷区权重更高的一条', '收到', now - 1000, 9, '[]', 0)
-db.prepare('INSERT INTO entries(u,a,t,w,emo,hot) VALUES(?,?,?,?,?,?)')
+const source = db.prepare('INSERT INTO entries(u,a,t,w,emo,hot) VALUES(?,?,?,?,?,?)')
   .run('热区里的一句话', '嗯', now, 1, '[]', 1)
+db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(source.lastInsertRowid, approved.agent.session.id)
 db.close()
 
 /** 调一个端点并带上 JSON body。 */
-const post = (path, body, { raw, peer = { principal: { kind: 'owner' } }, beforeEnd } = {}) => new Promise((ok) => {
+const post = (path, body, { query = '', raw, peer = routePeer, beforeEnd } = {}) => new Promise((ok) => {
   const handler = routes.get(path)
   assert.ok(handler, `没有注册 ${path}`)
   const req = {
     method: 'POST',
-    url: path,
+    url: path + query,
     on(event, cb) {
       if (event === 'data') cb(raw ?? JSON.stringify(body ?? {}))
       if (event === 'end') { beforeEnd?.(); cb() }
@@ -223,6 +236,98 @@ const post = (path, body, { raw, peer = { principal: { kind: 'owner' } }, before
   // 状态里能看到日记条数
   assert.equal((await call('/dsh-whale-memory/status')).body.diary, 1)
 
+  const seed = new DatabaseSync(join(dir, 'memory.db'))
+  seed.prepare("INSERT INTO diary(day,text,created_at) VALUES(?,?,?)").run(written.body.day, 'LEGACY_MARKER', 1)
+  assert.throws(() => seed.prepare("INSERT INTO scoped_diary(space,day,text,created_at) VALUES(?,?,?,?)").run('elsewhere', written.body.day, 'OTHER_MARKER', 2), /CHECK constraint/)
+  seed.close()
+  const entries = (await call('/dsh-whale-memory/diary')).body
+  assert.equal(entries.total, 2)
+  assert.deepEqual(entries.items.map(({ source, space }) => [source, space]), [['scoped', 'default'], ['legacy-unknown', null]])
+  assert.ok(!JSON.stringify(entries).includes('OTHER_MARKER'))
+
+  async function expectDenied(status, admitted = false) {
+    assert.equal((await call('/dsh-whale-memory/diary')).status, status)
+    assert.equal((await post('/dsh-whale-memory/diary', {})).status, status)
+    const result = await call('/dsh-whale-memory/status')
+    assert.equal(result.status, admitted ? 200 : status)
+    if (admitted) {
+      assert.ok(!('diary' in result.body))
+      assert.ok(!('diary' in result.body.stats))
+    } else {
+      assert.equal(result.body, undefined)
+    }
+  }
+  routePeer = undefined
+  await expectDenied(403) // older or unknown host without admission
+  connection = { admit: () => ({ rejection: 401 }) }
+  await expectDenied(401)
+  connection = { admit: () => ({ peer: { principal: { kind: 'viewer' } } }) }
+  await expectDenied(403)
+  connection = { admit: () => ({ peer: owner }) }
+  assert.equal((await call('/dsh-whale-memory/diary')).body.total, 2)
+  routePeer = { principal: { kind: 'viewer' } }
+  await expectDenied(403) // alpha handler identity takes precedence
+  routePeer = owner
+  config.diary.enabled = false
+  await expectDenied(403, true)
+  config.diary.enabled = true
+  config.space = 'elsewhere'
+  await expectDenied(403, true)
+  config.space = 'default'
+
+  const path = '/dsh-whale-memory/diary'
+  const lifetime = new AbortController()
+  let modelFinished = false
+  modelStream = async function* () {
+    // Only a local mock runs. The owner peer expires while generation is pending.
+    lifetime.abort()
+    modelFinished = true
+    yield { type: 'text-delta', text: 'PRIVATE_GENERATION_FIXTURE' }
+  }
+  try {
+    const aborted = await post(path, { day: written.body.day }, { peer: { ...owner, signal: lifetime.signal } })
+    assert.equal(modelFinished, true)
+    assert.deepEqual(aborted, { status: 403, body: undefined })
+    assert.deepEqual((await call(path)).body, entries, 'aborted generation must not replace owner diary history')
+  } finally { modelStream = undefined }
+  // Only a request submitted after the new grant can perform backfill.
+  let requests = 0
+  modelStream = async function* () {
+    ++requests
+    yield { type: 'text-delta', text: 'NEWLY_APPROVED_FIXTURE' }
+  }
+  try {
+    const changeApproval = ids => {
+      config.privateContextSessionIds = ids
+      handlers.get('loader/volatile-update')([['privateContextSessionIds']])
+    }
+    const delayed = await post(path, { day: written.body.day }, { beforeEnd() {
+      changeApproval([])
+      changeApproval([approved.agent.session.id])
+    } })
+    assert.deepEqual(delayed.body, { written: false, day: written.body.day, reason: 'not-authorized' })
+    assert.equal(requests, 0)
+    assert.deepEqual((await call(path)).body, entries, 'a request received under a previous grant must not replace history')
+    modelPrepare = async () => {
+      changeApproval([])
+      changeApproval([approved.agent.session.id])
+    }
+    const duringPreparation = await post(path, { day: written.body.day })
+    assert.deepEqual(duringPreparation.body, { written: false, day: written.body.day, reason: 'not-authorized' })
+    assert.equal(requests, 0, 'do not send diary material if the grant changed during provider preparation')
+    assert.deepEqual((await call(path)).body, entries)
+    modelPrepare = undefined
+    const fresh = await post(path, { day: written.body.day })
+    assert.equal(fresh.body.text, 'NEWLY_APPROVED_FIXTURE')
+    assert.equal(requests, 1)
+  } finally { modelStream = undefined; modelPrepare = undefined }
+  assert.equal((await call(path, 'GET', '?space=default&space=work')).status, 403)
+  assert.equal((await post(path, { space: 'work' })).status, 403)
+  assert.equal((await post(path, {}, { query: '?space=work' })).status, 403)
+  assert.equal((await post(path, {}, { raw: '{broken' })).status, 400)
+  for (const day of [null, '', 'tomorrow', '2026-02-30']) {
+    assert.equal((await post(path, { day })).status, 400)
+  }
   // 只接受 GET / POST
   assert.equal((await call('/dsh-whale-memory/diary', 'DELETE')).status, 405)
   console.log('OK 日记')
