@@ -1,0 +1,164 @@
+/** RC1 Web diary approval and revocation; synthetic input and loopback model only. */
+import assert from 'node:assert/strict'
+import {execFile,spawn} from 'node:child_process'
+import {createServer} from 'node:http'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
+import {join,resolve} from 'node:path'
+import {tmpdir} from 'node:os'
+import {fileURLToPath} from 'node:url'
+import {promisify} from 'node:util'
+import {setTimeout as sleep} from 'node:timers/promises'
+import {zstdDecompressSync} from 'node:zlib'
+import { createRequire } from 'node:module'
+
+assert.ok(process.env.WHALE_DSH_BIN)
+const chromium=createRequire(import.meta.url)('playwright').chromium
+const bin=resolve(process.env.WHALE_DSH_BIN)
+const repo=fileURLToPath(new URL('../',import.meta.url))
+const root=mkdtempSync(join(tmpdir(),'whale-web-recall-'))
+const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','default-workspace'), dshHome=join(root,'dsh')
+mkdirSync(cwd,{recursive:true})
+const seen=[]
+const marker='SYNTHETIC_DIARY_ONLY_SUNSTONE'
+const mock=createServer(async(req,res)=>{
+  if(req.url==='/health'){res.writeHead(200).end(); return}
+  if(req.method!=='POST'||req.url?.split('?')[0]!=='/v1/messages'){res.writeHead(404).end();return}
+  let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2_000_000){res.writeHead(413).end();return}}
+  const payload=JSON.parse(raw)
+  seen.push(payload)
+  const text=JSON.stringify(payload)
+  const output=text.includes('这一天你记下的对话') ? marker : 'DSH_MOCK_OK'
+  res.writeHead(200,{'Content-Type':'text/event-stream'})
+  const send=(type,x)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...x})+'\n\n')
+  send('message_start',{message:{id:'msg_fixture_'+seen.length,type:'message',role:'assistant',model:'fixture',content:[],
+   stop_reason:null,stop_sequence:null,usage:{input_tokens:9,output_tokens:0}}})
+  send('content_block_start',{index:0,content_block:{type:'text',text:''}})
+  send('content_block_delta',{index:0,delta:{type:'text_delta',text:output}})
+  send('content_block_stop',{index:0})
+  send('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:5}})
+  send('message_stop',{});res.end()
+})
+const listen=(srv)=>new Promise((ok,fail)=>{srv.once('error',fail);srv.listen(0,'127.0.0.1',ok)})
+const until=async(fn)=>{for(let i=0;i<80;i++){const r=await fn();if(r)return r;await sleep(200)}throw new Error('isolated readiness timeout')}
+let browser,page,child,shutdown
+try{
+ await listen(mock)
+ const relay='http://127.0.0.1:'+mock.address().port
+ const env={HOME:home,PATH:process.env.PATH,LANG:'C.UTF-8',TERM:'dumb',TZ:'UTC',DSH_HOME:dshHome,
+  DSH_TELEMETRY_DISABLED:'1',DSH_TELEMETRY_MODE:'DISABLED',NO_PROXY:'127.0.0.1,localhost',
+  DEEPSEEK_BASE_URL:relay+'/v1',DEEPSEEK_API_KEY:'not-a-credential',EMBED_URL:relay}
+ const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,timeout:35000,maxBuffer:2_000_000})
+ const version=(await run([bin,'--version'])).stdout.trim()
+ assert.match(version,/0\.3\.0-rc\.1/)
+ const profile=join(dshHome,'profiles','web')
+ await run([bin,'--profile','web','--dump-config'])
+ await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
+ const config={memoryCardEnabled:true,memoryCardAudience:'approved',moodEnabled:false,moodChatLine:false,privateContextSessionIds:[],memoryPath:join(root,'独立 自定义库'),
+  archive:{enabled:false,notify:false},night:{enabled:false},diary:{enabled:true,bindCustomStore:true,hour:23},backup:{enabled:false}}
+ const patch=extra=>writeFileSync(join(profile,'cordis.patch.yml'),
+  '- id: session-log-deepseek\n  config: {enabled: false}\n- id: compaction-basic\n  config: {retainTokens: 64}\n- id: dsh-whale-memory\n  config: '+JSON.stringify({...config,...extra})+'\n')
+ patch({})
+ const probe=createServer();await listen(probe);const port=probe.address().port;await new Promise(ok=>probe.close(ok))
+ child=spawn(process.execPath,[bin,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd,stdio:['ignore','pipe','ignore']})
+ shutdown=new Promise(ok=>{child.once('close',ok);child.once('error',ok)})
+ let stdout=''
+ child.stdout.setEncoding('utf8').on('data',x=>{stdout=(stdout+x).slice(-32000)})
+ const url=await until(()=>stdout.match(/dsh web: (https?:\/\/\S+)/)?.[1])
+ const origin='http://127.0.0.1:'+port
+ assert.equal(new URL(url).origin,origin)
+ browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
+ page=await browser.newPage({viewport:{width:1200,height:920}})
+ await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
+ await page.goto(url,{waitUntil:'domcontentloaded'})
+ const continueButton=page.locator('button:not([disabled])').filter({hasText:/^Continue$/}).first()
+ await continueButton.waitFor({state:'visible',timeout:5000}).catch(()=>undefined)
+ for(let i=0;i<4 && await continueButton.isVisible();i++){
+  await continueButton.click({timeout:1200}).catch(err=>{if(!/Timeout/.test(err.message))throw err})
+  await sleep(350)
+ }
+ const workspace=page.getByRole('button',{name:'Choose workspace',exact:true}).first()
+ if(await workspace.isVisible()){
+   await workspace.click()
+   await page.getByRole('button',{name:'Home',exact:true}).click({timeout:5000})
+   await page.getByRole('button',{name:'Open',exact:true}).click({timeout:6000})
+ }
+ const status=()=>page.evaluate(async()=>{
+   const r=await fetch('/dsh-whale-memory/status')
+   return r.ok?(await r.json().catch(()=>null)):null
+ })
+ await until(async()=>Boolean((await status())?.context))
+ const editor=page.locator('[contenteditable=true],textarea').filter({visible:true}).last()
+ await editor.fill('WEB_RECALL_SETUP',{timeout:8000})
+ await editor.press('Enter')
+ await page.getByText('DSH_MOCK_OK',{exact:true}).first().waitFor({timeout:16000})
+ const locator=()=> {
+   const sr=join(dshHome,'sessions')
+   if(!existsSync(sr))return
+   const files=readdirSync(sr,{recursive:true,withFileTypes:true}).filter(x=>x.isFile()&&x.name==='session.v4.jsonl.zstd')
+   for(const f of files){
+      const rows=zstdDecompressSync(readFileSync(join(f.parentPath,f.name)),{maxOutputLength:4_000_000})
+        .toString().trim().split('\n').map(JSON.parse)
+      if(rows.some(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data?.content?.some(x=>x.text==='WEB_RECALL_SETUP')))
+        return {sid:rows[0].id,events:rows}
+   }
+ }
+ const {sid}=await until(locator)
+
+ const day=new Date().toISOString().slice(0,10)
+ const statusReady=async n=>until(async()=>{
+  const w=await status()
+  return w?.context?.approvedContextSessions===n
+ })
+ const counts=()=>locator()?.events??[]
+ const say=async text=>{
+  const before=counts().filter(e=>e.type==='turn/end').length
+  const start=seen.length
+  await editor.fill(text);await editor.press('Enter')
+  await until(()=>counts().filter(e=>e.type==='turn/end').length>before)
+  const hit=seen.slice(start).find(w=>w.messages?.some(m=>m.role==='user'&&m.content?.some(b=>b.text===text)))
+  assert.ok(hit,'expected a provider request for the selected turn')
+  return hit
+ }
+ const diaryCall=()=>page.evaluate(async day=>{
+  const r=await fetch('/dsh-whale-memory/diary',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({day})})
+  return r.ok ? r.json() : {http:r.status}
+ },day)
+ patch({privateContextSessionIds:[sid]})
+ await statusReady(1)
+ await say('DIARY_AUTHORIZED_SOURCE')
+ const result=await diaryCall()
+ assert.equal(result.written,true,JSON.stringify(result))
+ assert.equal(result.text,marker)
+ const generation=seen.find(w=>JSON.stringify(w.messages).includes('这一天你记下的对话'))
+ assert.ok(generation)
+ assert.match(JSON.stringify(generation),/DIARY_AUTHORIZED_SOURCE/)
+ assert.doesNotMatch(JSON.stringify(generation),/WEB_RECALL_SETUP/)
+ const visible=await page.evaluate(async()=>{
+   const res=await fetch('/dsh-whale-memory/diary')
+   return res.ok ? await res.json() : {http:res.status}
+ })
+ assert.ok(visible.items?.some(item=>item.text===marker),'owner positive control: a real diary was written and can be viewed')
+ const approved=await say('ORDINARY_APPROVED_WEB_ROUND')
+ assert.ok(!JSON.stringify(approved).includes(marker),'approved chat must not project diary text')
+ patch({privateContextSessionIds:[]})
+ await statusReady(0)
+ const revoked=await say('ORDINARY_REVOKED_WEB_ROUND')
+ assert.ok(!JSON.stringify(revoked).includes(marker),'the same session must not replay any diary projection')
+ const blocked=await diaryCall()
+ assert.equal(blocked.written,false)
+ assert.equal(blocked.reason,'not-authorized')
+ patch({privateContextSessionIds:[sid]})
+ await statusReady(1)
+ assert.ok(!JSON.stringify(await say('ORDINARY_REAPPROVED_WEB_ROUND')).includes(marker))
+ console.log('WEB_DIARY_REVOCATION_OK: owner view works, diary not sent to ordinary chat before or after revocation, revoked generation blocked')
+
+}catch(e){
+ const safe=String(e?.message??e).replace(/token=[^&\s]+/g,'token=[redacted]')
+ console.error(safe)
+ process.exitCode=1
+}finally{
+ await browser?.close()
+ if(child&&shutdown){child.kill('SIGTERM');const k=setTimeout(()=>child.kill('SIGKILL'),4000);await shutdown;clearTimeout(k)}
+ mock.closeAllConnections(); await new Promise(ok=>mock.close(ok))
+ rmSync(root,{recursive:true,force:true})
+}

@@ -511,7 +511,7 @@ test('timeline cannot use a caller-supplied session filter to reveal another roo
   } finally { db.close() }
 })
 
-test('same-turn card reads recheck diary opt-in, approved session and active space', (t) => {
+test('memory cards never contain diary text, even for approved sessions', (t) => {
   const profileDir = fixture(t), memoryDir = join(profileDir, 'whale-memory')
   mkdirSync(memoryDir)
   const db = dbAt(memoryDir)
@@ -531,8 +531,8 @@ test('same-turn card reads recheck diary opt-in, approved session and active spa
     }, {db, memoryDir, bumpStat: () => {}, cfg})
     const render = id => contexts.find(c => c.order === 940).text({agent: {session: {id, turnId: 'same-turn'}}})
     const approved = render('approved')
-    assert.match(approved, /SCOPED_DIARY_MARKER/)
-    assert.doesNotMatch(approved, /LEGACY_DIARY_MARKER/)
+    assert.match(approved, /PROFILE_CARD_MARKER/)
+    assert.doesNotMatch(approved, /DIARY_MARKER/)
     assert.match(render('guest'), /PROFILE_CARD_MARKER/)
     assert.doesNotMatch(render('guest'), /DIARY_MARKER/)
     config.privateContextSessionIds = []
