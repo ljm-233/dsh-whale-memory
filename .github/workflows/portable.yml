@@ -73,6 +73,10 @@ jobs:
             assert.ok(paths.includes(path), `Missing entry: ${path}`)
           }
           assert.deepEqual(paths.filter(path => /\.bak(?:[-.]|$)/i.test(path)), [], 'Source backups must not ship')
+          for (const path of ['scripts/start-dsh.sh', 'scripts/protect.sh', 'lib/selfheal.mjs',
+            'scripts/patch-wakeword.py', 'scripts/patch-wakeword-cn.py', 'scripts/patch-botfilter.py', 'scripts/patch-botfilter2.py']) {
+            assert.ok(!paths.includes(path), `Retired maintenance file must not ship: ${path}`)
+          }
           JS
 
   dsh-host:
