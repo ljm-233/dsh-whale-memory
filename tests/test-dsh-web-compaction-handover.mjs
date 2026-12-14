@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFile,spawn} from 'node:child_process'
 import {createServer} from 'node:http'
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
@@ -18,6 +18,8 @@ const repo=fileURLToPath(new URL('../',import.meta.url))
 const root=mkdtempSync(join(tmpdir(),'whale-web-recall-'))
 const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','default-workspace'), dshHome=join(root,'dsh')
 mkdirSync(cwd,{recursive:true})
+const catalogRoot=join(home,'已登记的工作资料 #100%')
+mkdirSync(join(catalogRoot,'db'),{recursive:true})
 const seen=[]
 const inlineInput='WEB_INLINE_CODE_SPLIT'
 const inlineParts=['打开 `USER.md`。','再看 `foo_bar.js`。','读完就好。']
@@ -55,10 +57,11 @@ try{
  const profile=join(dshHome,'profiles','web')
  await run([bin,'--profile','web','--dump-config'])
  await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
- writeFileSync(join(cwd,'INDEX.md'),'# 开机\nINDEX_NAV_CHECK_ONLY\n')
+ writeFileSync(join(catalogRoot,'INDEX.md'),'# 开机\nINDEX_NAV_CHECK_ONLY\n')
+ writeFileSync(join(cwd,'INDEX.md'),'WORKSPACE_COPY_DO_NOT_READ\n')
  mkdirSync(join(cwd,'db'));writeFileSync(join(cwd,'db','HANDOVER.md'),'HANDOVER_NAV_CHECK_ONLY\n')
  const config={memoryCardEnabled:false,moodEnabled:false,moodChatLine:false,privateContextSessionIds:[],
-  compactionHandoverEnabled:true,compactionHandoverSessionIds:[],compactionHandoverRoot:cwd,
+  compactionHandoverEnabled:true,compactionHandoverSessionIds:[],compactionHandoverRoot:catalogRoot,
   compactionHandoverCatalog:[{role:'guide',path:'INDEX.md'},{role:'handover',path:'db/HANDOVER.md',section:'当前状态'}],
   archive:{enabled:false,notify:false},night:{enabled:false},diary:{enabled:false},backup:{enabled:false}}
  const patch=extra=>writeFileSync(join(profile,'cordis.patch.yml'),
@@ -124,6 +127,11 @@ try{
  }
  const {sid}=await until(locator)
  const hint=page.getByRole('complementary',{name:'压缩交接提醒'})
+ const receiptPane=page.getByRole('complementary',{name:'工作文件读取诊断'})
+ const receiptPath='/dsh-whale-memory/work-file-receipt?session='
+ const receiptOf=session=>page.evaluate(async url=>(await fetch(url)).json(),receiptPath+session)
+ const registeredRoot=JSON.stringify(realpathSync.native(catalogRoot)).slice(1,-1)
+ const assertNoReceiptPath=(value,explanation)=>assert.ok(!JSON.stringify(value).includes(registeredRoot),explanation)
  const reminderStatus=session=>page.evaluate(async id=>{
   const r=await fetch('/dsh-whale-memory/handover-reminder?session='+encodeURIComponent(id))
   return r.ok?await r.json():{http:r.status}
@@ -185,6 +193,7 @@ try{
    assert.deepEqual(await reminderStatus(sid),{seq:c.endSeq})
    assert.equal((await fetch(origin+'/dsh-whale-memory/handover-reminder?session='+sid)).status,401)
    if(block===2){
+     assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
      patch({compactionHandoverSessionIds:[]})
      await hint.waitFor({state:'hidden',timeout:8500})
      assert.deepEqual(await reminderStatus(sid),{seq:null})
@@ -192,7 +201,7 @@ try{
      await hint.getByRole('button',{name:'查看交接'}).waitFor({timeout:8500})
      assert.equal(seen.length,callsAfterCompact)
    }
-   writeFileSync(join(cwd,'db','HANDOVER.md'),[
+   writeFileSync(join(catalogRoot,'db','HANDOVER.md'),[
      '# 旧介绍','OLD_HEADER_DO_NOT_DISPLAY',('旧导言。'.repeat(550)),
      '## 当前状态','- 当前任务：HANDOVER_TASK_'+block,'- 停在哪：HANDOVER_STOP_'+block,'- 下一步：HANDOVER_NEXT_'+block,
      '## 历史','OLD_HISTORY_DO_NOT_DISPLAY',
@@ -207,9 +216,30 @@ try{
      await editor.fill('那接下来呢？');await editor.press('Enter')
      await until(()=>counts().filter(e=>e.type==='turn/end').length>endCount)
      assert.equal(seen.length,before,'ambiguous text reached the model')
+     if(block===1) {
+       const guide=join(catalogRoot,'INDEX.md'), handover=join(catalogRoot,'db','HANDOVER.md')
+       const guideBytes=readFileSync(guide), handoverBytes=readFileSync(handover)
+       rmSync(handover)
+       await hint.getByRole('button',{name:'查看交接'}).click()
+       await hint.getByRole('button',{name:'打开失败，再试一次'}).waitFor({timeout:5000})
+       await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
+       await receiptPane.getByText(realpathSync.native(guide),{exact:true}).waitFor({timeout:5000})
+       assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER\.md|default-workspace/)
+       assert.equal(seen.length,before)
+       rmSync(guide)
+       const beforeRetry=counts().filter(e=>e.type==='command/done').length
+       await hint.getByRole('button',{name:'打开失败，再试一次'}).click()
+       const retried=await until(()=>{const e=counts().filter(x=>x.type==='command/done');return e.length>beforeRetry?e.at(-1):null})
+       assert.equal(retried.data.kind,'error')
+       await receiptPane.waitFor({state:'hidden',timeout:5000})
+       assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
+       writeFileSync(guide,guideBytes)
+       writeFileSync(handover,handoverBytes)
+       console.log('WEB_PARTIAL_RECEIPT_OK: failed handover can diagnose its actual reads, zero-read retry clears the receipt')
+     }
      const eventsBefore=counts().at(-1).seq
      const doneCount=counts().filter(e=>e.type==='command/done').length
-     await hint.getByRole('button',{name:'查看交接'}).click()
+     await hint.getByRole('button',{name:block===1?'打开失败，再试一次':'查看交接'}).click()
      const shown=await until(()=>{const e=counts().filter(x=>x.type==='command/done');return e.length>doneCount?e.at(-1):null})
      await hint.waitFor({state:'hidden',timeout:6500})
      assert.deepEqual(await reminderStatus(sid),{seq:null})
@@ -217,8 +247,50 @@ try{
      assert.equal(shown.data.sourceEventSeq,c.endSeq)
      assert.match(shown.data.text,/INDEX_NAV_CHECK_ONLY/)
      for(const field of ['TASK','STOP','NEXT'])assert.match(shown.data.text,new RegExp('HANDOVER_'+field+'_'+block))
-     assert.doesNotMatch(shown.data.text,/OLD_HEADER|OLD_HISTORY/)
+     assert.doesNotMatch(shown.data.text,/OLD_HEADER|OLD_HISTORY|WORKSPACE_COPY_DO_NOT_READ/)
      await page.getByText('压缩交接 #'+c.endSeq+'（只读）',{exact:false}).first().waitFor({timeout:5000})
+     assert.equal((await fetch(origin+receiptPath+sid)).status,401)
+     const diagnosticHeaders=await page.evaluate(async url=>{
+       const r=await fetch(url)
+       return {status:r.status,cache:r.headers.get('cache-control')}
+     },receiptPath+sid)
+     assert.deepEqual(diagnosticHeaders,{status:200,cache:'no-store'})
+     assert.notEqual(sid,'session-f0')
+     assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+'session-f0'),{receipt:null})
+     assertNoReceiptPath(shown,'the stored command event must not carry the absolute receipt path')
+     const registeredGuide=join(catalogRoot,'INDEX.md')
+     const originalGuide=readFileSync(registeredGuide)
+     const snapshot=await receiptOf(sid)
+     assert.deepEqual(snapshot.receipt.files.map(({path,scope,bytes})=>[path,scope,bytes]),[
+       ['INDEX.md','prefix',originalGuide.length],
+       ['db/HANDOVER.md','section-snapshot',readFileSync(join(catalogRoot,'db','HANDOVER.md')).length],
+     ])
+     if(block===1) writeFileSync(registeredGuide,'CHANGED_AFTER_READ_'.repeat(110))
+     await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
+     await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
+     await receiptPane.getByText(realpathSync.native(join(catalogRoot,'db','HANDOVER.md')),{exact:true}).waitFor({timeout:5000})
+     assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER_TASK|INDEX_NAV_CHECK_ONLY|default-workspace/)
+     if(block===1){
+       await receiptPane.getByRole('button',{name:'关闭读取诊断'}).click()
+       await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
+       await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
+       assert.deepEqual(await receiptOf(sid),snapshot,'re-opening diagnostics must not read the changed file')
+       writeFileSync(registeredGuide,originalGuide)
+     }else{
+       patch({compactionHandoverSessionIds:[]})
+       await receiptPane.waitFor({state:'hidden',timeout:8500})
+       assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
+       patch({compactionHandoverSessionIds:[sid]})
+       await until(async()=>/本轮已查看/.test((await slash('/whale-handover')).data.text))
+       assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
+       await page.reload({waitUntil:'domcontentloaded'})
+       // Do not accept an empty loading screen as proof the pane is gone.
+       await page.getByText('压缩交接 #'+c.endSeq+'（只读）',{exact:false}).first().waitFor({timeout:12000})
+       assert.equal(locator().sid,sid,'reload must reopen the same already-viewed session')
+       await receiptPane.waitFor({state:'hidden',timeout:8500})
+       assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
+       console.log('WEB_RECEIPT_RELOAD_OK: no-store, unrelated session empty, reauthorized original still has no old receipt after reload')
+     }
      const repeat=await slash('/whale-handover')
      assert.match(repeat.data.text,/本轮已查看/)
      assert.doesNotMatch(repeat.data.text,/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:NAV_CHECK_ONLY|TASK|STOP|NEXT)/)
@@ -239,8 +311,10 @@ try{
  assert.doesNotMatch(await page.locator('body').innerText(),/‹分条›/)
  assert.equal(seen.length,requestsBeforeInline+1,'showing the bubbles must not invoke the model again')
  console.log('WEB_INLINE_CODE_SPLIT_OK: three visible bubbles, two native code elements, no raw delimiters')
+ assertNoReceiptPath(seen,'absolute receipt paths must not reach any provider request')
+ console.log('WEB_RECEIPT_PROVENANCE_OK: original recorded bytes unchanged after file edit, no absolute registered path in command events or provider payloads')
 
- console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
+ console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,configuredRootBeatsWorkspaceCopy:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
 
 }catch(e){
  const safe=String(e?.message??e).replace(/token=[^&\s]+/g,'token=[redacted]')
