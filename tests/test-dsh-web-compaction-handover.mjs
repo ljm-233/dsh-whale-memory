@@ -1,4 +1,4 @@
-/** RC1 Web: two real compactions, native read-only handover, loopback model. */
+/** Pinned DSH RC Web: two real compactions, native read-only handover, loopback model. */
 import assert from 'node:assert/strict'
 import {execFile,spawn} from 'node:child_process'
 import {createServer} from 'node:http'
@@ -51,7 +51,7 @@ try{
   DEEPSEEK_BASE_URL:relay+'/v1',DEEPSEEK_API_KEY:'not-a-credential',EMBED_URL:relay}
  const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,timeout:35000,maxBuffer:2_000_000})
  const version=(await run([bin,'--version'])).stdout.trim()
- assert.match(version,/0\.3\.0-rc\.1/)
+ assert.equal(version,process.env.WHALE_EXPECTED_DSH_VERSION ?? '0.3.0-rc.1','wrong DSH binary for this lane')
  const profile=join(dshHome,'profiles','web')
  await run([bin,'--profile','web','--dump-config'])
  await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
