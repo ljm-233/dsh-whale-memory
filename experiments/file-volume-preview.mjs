@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 
 const MAX_BYTES = 256 * 1024
 const MAX_ENTRIES = 2000
+const KEEP_ARCHIVE_POINTER = '<!-- whale-file-volume:keep-pointer -->'
 const DATE = /^([1-9][0-9]{3})-([0-9]{2})-([0-9]{2})(?=$|[ \t])/
 const dateLike = /^[0-9]{4}[-/.]/
 const MONTH = /^[1-9][0-9]{3}-(?:0[1-9]|1[0-2])$/
@@ -10,10 +11,20 @@ const markers = { heading: /^##[ \t]+/, bullet: /^-[ \t]+/ }
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const invalid = reason => ({ status: 'unavailable', reason })
 
-export function previewVolumes(input, { month, style } = {}) {
+// This marker defines only a one-line EOF footer, never an arbitrary keep block.
+function hasPlainFinalPointer(input, start) {
+  const lf = input.indexOf(10, start)
+  if (lf >= 0 && lf !== input.length - 1) return false
+  const end = lf < 0 ? input.length : lf - Number(input[lf - 1] === 13)
+  const line = input.toString('utf8', start, end)
+  return line.length > 0 && !/^[\s<#>~\x60]|[\r\0]|^(?:[-+*]|[0-9]+[.)])[ \t]|^(?:[-*_][ \t]*){3,}$/.test(line)
+}
+
+export function previewVolumes(input, { month, style, keepArchivePointer = false } = {}) {
   if (!Buffer.isBuffer(input) || input.length === 0 || input.length > MAX_BYTES) return invalid('input-size')
   if (typeof month !== 'string' || month.length !== 7 || !MONTH.test(month) ||
       typeof style !== 'string' || !Object.hasOwn(markers, style)) return invalid('select-month-and-style')
+  if (typeof keepArchivePointer !== 'boolean') return invalid('select-keep-archive-pointer')
   try { decoder.decode(input) } catch { return invalid('invalid-utf8') }
   const entries = []
   let fence
@@ -36,6 +47,12 @@ export function previewVolumes(input, { month, style } = {}) {
       if (code[1][0] === '`' && code[2].includes('`')) return invalid('unsupported-markdown')
       fence = code[1]
       continue
+    }
+    if (line === KEEP_ARCHIVE_POINTER && keepArchivePointer) {
+      if (!previousDate || !hasPlainFinalPointer(input, start)) return invalid('invalid-archive-pointer')
+      if (entries.length >= MAX_ENTRIES) return invalid('too-many-entries')
+      entries.push({ start: lineStart, date: null, kind: 'archive-pointer' })
+      break
     }
     if (/^ {0,3}</.test(line) || (lineStart === 0 && line.trim() === '---')) return invalid('unsupported-markdown')
     const selected = markers[style].exec(line)
@@ -79,9 +96,9 @@ export function previewVolumes(input, { month, style } = {}) {
     undatedRanges.push({ ...preamble, kind: 'preamble' })
   }
   for (let i = 0; i < entries.length; i++) {
-    const { start, date } = entries[i]
+    const { start, date, kind = 'section' } = entries[i]
     const end = entries[i + 1]?.start ?? input.length
-    if (date === null) undatedRanges.push({ start, end, kind: 'section' })
+    if (date === null) undatedRanges.push({ start, end, kind })
     const destination = date === null || date.slice(0, 7) === month ? 'keep' : date.slice(0, 7)
     const prev = segments.at(-1)
     if (prev?.destination === destination) prev.end = end
