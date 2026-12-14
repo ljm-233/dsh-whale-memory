@@ -59,7 +59,7 @@ test('two profiles isolate manual backfill and scheduled diaries from other spac
     db.prepare('INSERT INTO diary VALUES(?,?,?)').run('2026-03-12', 'UNKNOWN_LEGACY', 0)
     const inputs = []
     let revokeDuringModel = false
-    const diary = createDiary({ db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds, bumpStat() {}, clamp,
+    const diary = createDiary({ db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds, diaryGeneration: cfg.diaryGeneration, bumpStat() {}, clamp,
       async askModel(prompt) {
         inputs.push(prompt)
         if (revokeDuringModel) config.diary.enabled = false
@@ -107,6 +107,60 @@ test('two profiles isolate manual backfill and scheduled diaries from other spac
       assert.equal(shared.diaryAllowed(), false)
     } finally { heartbeat.dispose() }
   }
+})
+
+test('pending diary entries remain cancelled across permission and space changes', async t => {
+  const { root, keep } = diaryFixture(t, 'whale-diary-generation-')
+  const config = { space: 'default', diary: { enabled: true }, privateContextSessionIds: ['approved'] }
+  const cfg = createConfigView({ config, profileDir: root })
+  const db = keep(openMemory({ ...cfg, config, space: cfg.activeSpace }))
+  cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
+  const day = '2026-03-12'
+  const source = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
+    .run('default', 'SYNTHETIC_SOURCE', '', +new Date(day + 'T10:00:00'))
+  db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(source.lastInsertRowid, 'approved')
+  const currentText = () => db.prepare('SELECT text FROM scoped_diary WHERE day=?').get(day)?.text
+  const model = []
+  const diary = createDiary({
+    db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds,
+    diaryGeneration: cfg.diaryGeneration, bumpStat() {}, clamp,
+    askModel(prompt) {
+      assert.match(prompt, /SYNTHETIC_SOURCE/)
+      return new Promise(resolve => model.push(resolve))
+    },
+  })
+  const generate = () => diary.writeDiary(day, {force: true})
+  const changes = [
+    { path: ['privateContextSessionIds'], set: allowed => { config.privateContextSessionIds = allowed ? ['approved'] : [] } },
+    { path: ['diary','enabled'], set: allowed => { config.diary.enabled = allowed } },
+    { path: ['space'], set: allowed => { config.space = allowed ? 'default' : 'work' } },
+  ]
+  for (const [index, {path, set}] of changes.entries()) {
+    const oldApproval = cfg.diaryApproval()
+    const previous = currentText()
+    const stale = generate()
+    assert.equal((await generate()).reason, 'in-progress')
+    set(false); cfg.diaryConfigUpdated([path])
+    assert.equal((await generate()).reason, 'not-authorized')
+    set(true); cfg.diaryConfigUpdated([path])
+    assert.equal(cfg.diaryApproval(), oldApproval, 'restoring values does not change stable provenance')
+    const fresh = generate()
+    assert.equal(model.length, 2, 'a new grant may start a fresh generation without waiting on the cancelled one')
+    model.shift()('cancelled-result')
+    assert.deepEqual(await stale, { written: false, day, reason: 'not-authorized' })
+    assert.equal(currentText(), previous)
+    assert.equal((await generate()).reason, 'in-progress', 'a stale completion must not remove the fresh lock')
+    cfg.diaryConfigUpdated([['diary','hour'], ['budgetChars']])
+    model.shift()('fresh-result-' + index)
+    assert.equal((await fresh).written, true)
+    assert.equal(currentText(), 'fresh-result-' + index)
+  }
+  const stopped = generate()
+  cfg.disposeDiaryGeneration()
+  model.shift()('disposed-result')
+  assert.equal((await stopped).reason, 'not-authorized')
+  assert.equal(currentText(), 'fresh-result-2')
+  assert.equal((await generate()).reason, 'not-authorized')
 })
 
 test('host turn tags only new user messages from an approved session in the default space', async () => {
@@ -167,7 +221,7 @@ test('dedicated custom databases work independently; neither copies nor shared f
     assert.equal(cfg.diaryStatus(), 'ready')
     const e = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)').run('default', 'OWN_' + name, '', +new Date('2026-03-12T10:00:00'))
     db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(e.lastInsertRowid,'another-private')
-    const diary = createDiary({db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds, bumpStat(){}, clamp,
+    const diary = createDiary({db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds, diaryGeneration: cfg.diaryGeneration, bumpStat(){}, clamp,
       async askModel(prompt) { assert.match(prompt, new RegExp('OWN_' + name)); assert.doesNotMatch(prompt, new RegExp('OWN_' + (name === 'a' ? 'b' : 'a'))); return 'SAFE' },
     })
     assert.equal((await diary.writeDiary('2026-03-12')).written, true)
@@ -212,7 +266,7 @@ test('a directory alias shares the correct owner only, including an NTFS junctio
   assert.equal(other.cfg.diaryStatus(),'store-owner-unverified')
   assert.equal(other.cfg.diaryApproval(),'')
   let requests = 0
-  const diary = createDiary({db:other.db,diaryApproval:other.cfg.diaryApproval,diarySessionIds:other.cfg.diarySessionIds,
+  const diary = createDiary({db:other.db,diaryApproval:other.cfg.diaryApproval,diarySessionIds:other.cfg.diarySessionIds,diaryGeneration:other.cfg.diaryGeneration,
     bumpStat(){},clamp,async askModel(){requests++;return 'UNEXPECTED'}})
   assert.equal((await diary.writeDiary('2026-03-12',{force:true})).reason,'not-authorized')
   assert.equal(requests,0)

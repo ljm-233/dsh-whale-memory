@@ -20,6 +20,7 @@ const dir = join(profileDir, 'whale-memory')
 const owner = { principal: { kind: 'owner' } }
 let connection
 let modelStream
+let modelPrepare
 let routePeer = owner
 const routes = new Map()
 const tools = new Map()
@@ -48,7 +49,7 @@ const ctx = {
       stub.systemPrompt = { section: () => {}, context: (c) => { contexts.set(c.name, c); return () => {} } }
     }
     if (deps.includes('llm')) stub.llm = {
-      prepareCall: async () => ({ config: {}, stream: modelStream }),
+      prepareCall: async () => { await modelPrepare?.(); return { config: {}, stream: modelStream } },
     }
     if (deps.includes('agents')) stub.agents = {
       list: () => modelStream ? [{ session: { requestContext: () => ({ provider: 'fixture', model: 'fixture' }) } }] : [],
@@ -289,6 +290,37 @@ const post = (path, body, { query = '', raw, peer = routePeer, beforeEnd } = {})
     assert.deepEqual(aborted, { status: 403, body: undefined })
     assert.deepEqual((await call(path)).body, entries, 'aborted generation must not replace owner diary history')
   } finally { modelStream = undefined }
+  // Only a request submitted after the new grant can perform backfill.
+  let requests = 0
+  modelStream = async function* () {
+    ++requests
+    yield { type: 'text-delta', text: 'NEWLY_APPROVED_FIXTURE' }
+  }
+  try {
+    const changeApproval = ids => {
+      config.privateContextSessionIds = ids
+      handlers.get('loader/volatile-update')([['privateContextSessionIds']])
+    }
+    const delayed = await post(path, { day: written.body.day }, { beforeEnd() {
+      changeApproval([])
+      changeApproval([approved.agent.session.id])
+    } })
+    assert.deepEqual(delayed.body, { written: false, day: written.body.day, reason: 'not-authorized' })
+    assert.equal(requests, 0)
+    assert.deepEqual((await call(path)).body, entries, 'a request received under a previous grant must not replace history')
+    modelPrepare = async () => {
+      changeApproval([])
+      changeApproval([approved.agent.session.id])
+    }
+    const duringPreparation = await post(path, { day: written.body.day })
+    assert.deepEqual(duringPreparation.body, { written: false, day: written.body.day, reason: 'not-authorized' })
+    assert.equal(requests, 0, 'do not send diary material if the grant changed during provider preparation')
+    assert.deepEqual((await call(path)).body, entries)
+    modelPrepare = undefined
+    const fresh = await post(path, { day: written.body.day })
+    assert.equal(fresh.body.text, 'NEWLY_APPROVED_FIXTURE')
+    assert.equal(requests, 1)
+  } finally { modelStream = undefined; modelPrepare = undefined }
   assert.equal((await call(path, 'GET', '?space=default&space=work')).status, 403)
   assert.equal((await post(path, { space: 'work' })).status, 403)
   assert.equal((await post(path, {}, { query: '?space=work' })).status, 403)

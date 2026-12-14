@@ -1,4 +1,4 @@
-/** RC1 Web diary approval and revocation; synthetic input and loopback model only. */
+/** Web diary approval and revocation; synthetic input and loopback model only. */
 import assert from 'node:assert/strict'
 import {execFile,spawn} from 'node:child_process'
 import {createServer} from 'node:http'
@@ -20,6 +20,9 @@ const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','defa
 mkdirSync(cwd,{recursive:true})
 const seen=[]
 const marker='SYNTHETIC_DIARY_ONLY_SUNSTONE'
+const cancelledMarker='CANCELLED_DIARY_FIXTURE'
+let pendingDiary
+let releaseDiary
 const mock=createServer(async(req,res)=>{
   if(req.url==='/health'){res.writeHead(200).end(); return}
   if(req.method!=='POST'||req.url?.split('?')[0]!=='/v1/messages'){res.writeHead(404).end();return}
@@ -27,7 +30,15 @@ const mock=createServer(async(req,res)=>{
   const payload=JSON.parse(raw)
   seen.push(payload)
   const text=JSON.stringify(payload)
-  const output=text.includes('这一天你记下的对话') ? marker : 'DSH_MOCK_OK'
+  const diaryRequest=text.includes('这一天你记下的对话')
+  let output=diaryRequest ? marker : 'DSH_MOCK_OK'
+  if(diaryRequest&&pendingDiary){
+    const gate=pendingDiary
+    pendingDiary=undefined
+    gate.started()
+    await gate.finish
+    output=cancelledMarker
+  }
   res.writeHead(200,{'Content-Type':'text/event-stream'})
   const send=(type,x)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...x})+'\n\n')
   send('message_start',{message:{id:'msg_fixture_'+seen.length,type:'message',role:'assistant',model:'fixture',content:[],
@@ -52,7 +63,9 @@ try{
   DEEPSEEK_BASE_URL:relay+'/v1',DEEPSEEK_API_KEY:'not-a-credential',EMBED_URL:relay}
  const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,timeout:35000,maxBuffer:2_000_000})
  const version=(await run([bin,'--version'])).stdout.trim()
- assert.match(version,/0\.3\.0-rc\.1/)
+ const expected=process.env.WHALE_EXPECTED_DSH_VERSION ?? '0.3.0-rc.1'
+ assert.ok(['0.3.0-rc.1','0.3.0-rc.2'].includes(expected), 'expected supported Web host version')
+ assert.equal(version,expected)
  const profile=join(dshHome,'profiles','web')
  await run([bin,'--profile','web','--dump-config'])
  await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
@@ -168,6 +181,24 @@ try{
  patch({privateContextSessionIds:[sid]})
  await statusReady(1)
  assert.ok(!JSON.stringify(await say('ORDINARY_REAPPROVED_WEB_ROUND')).includes(marker))
+ const started=Promise.withResolvers()
+ const finish=Promise.withResolvers()
+ releaseDiary=finish.resolve
+ pendingDiary={started:started.resolve,finish:finish.promise}
+ const waiting=diaryCall()
+ await Promise.race([started.promise, waiting.then(result=>{throw new Error('expected a pending diary model request: '+JSON.stringify(result))})])
+ patch({privateContextSessionIds:[]})
+ await statusReady(0)
+ patch({privateContextSessionIds:[sid]})
+ await statusReady(1)
+ releaseDiary()
+ assert.deepEqual(await waiting,{written:false,day,reason:'not-authorized'})
+ assert.deepEqual((await readDiary()).items?.find(item=>item.day===day),persistedDay,
+   'restoring the original grant must not let the old output replace history')
+ const fresh=await diaryCall()
+ assert.equal(fresh.written,true)
+ assert.equal(fresh.text,marker)
+ console.log('WEB_DIARY_GENERATION_OK: restored grant leaves the cancelled result unwritten and accepts a new request')
  patch({space:'work',privateContextSessionIds:[sid]})
  await until(async()=>(await status())?.diaryStatus==='wrong-space')
  assert.equal((await readDiary()).http,403)
@@ -196,6 +227,7 @@ try{
  console.error(safe)
  process.exitCode=1
 }finally{
+ releaseDiary?.()
  await browser?.close()
  await stopHost()
  mock.closeAllConnections(); await new Promise(ok=>mock.close(ok))
