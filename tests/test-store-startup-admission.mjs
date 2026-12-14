@@ -331,6 +331,48 @@ test('a lease alone cannot pass the real guard; rejection releases only after cl
   assert.deepEqual(readdirSync(lockDir),[])
 })
 
+test('coordination is opt-in per writer, and an invalid configured registry does not fall back', t => {
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'whale-opt-in-writer-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const memoryDir=join(root,'store')
+  const dbPath=join(memoryDir,'memory.db')
+  const lockDir=join(root,'registry')
+  const name='WHALE_MEMORY_WRITER_LEASE_DIR'
+  const previous=process.env[name]
+  t.after(()=>{
+    if(previous===undefined) delete process.env[name]
+    else process.env[name]=previous
+  })
+  delete process.env[name]
+  const options={memoryDir,dbPath}
+  openMemory(options).close()
+  const original=readFileSync(dbPath)
+  assert.equal(existsSync(lockDir),false)
+
+  for (const invalid of ['',lockDir]) {
+    process.env[name]=invalid
+    assert.throws(()=>openMemory(options),{code:'WHALE_WRITER_LEASE_UNAVAILABLE'})
+    assert.deepEqual(readFileSync(dbPath),original)
+    assert.equal(existsSync(lockDir),false)
+  }
+
+  mkdirSync(lockDir)
+  process.env[name]=lockDir
+  const coordinated=openMemory(options)
+  try {
+    assert.throws(()=>openMemory(options),{code:'WHALE_WRITER_BUSY'})
+    // An older writer or a process that does not opt in is outside the lease
+    // contract. Never mistake the shared registry for SQLite file protection.
+    delete process.env[name]
+    const legacy=openMemory(options)
+    try { legacy.exec('CREATE TABLE synthetic_legacy_probe (n INTEGER)') }
+    finally { legacy.close() }
+    assert.equal(coordinated.prepare('SELECT COUNT(*) AS n FROM synthetic_legacy_probe').get().n,0)
+    assert.equal(readdirSync(lockDir).length,1)
+  } finally { coordinated.close() }
+  assert.deepEqual(readdirSync(lockDir),[])
+})
+
 test('startup and all maintenance entries coordinate on paths with spaces, Unicode and URI metacharacters', t => {
   const root=realpathSync.native(mkdtempSync(join(tmpdir(),'鲸鱼 支持 #% ')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
@@ -357,7 +399,7 @@ test('startup and all maintenance entries coordinate on paths with spaces, Unico
     ],{encoding:'utf8',timeout:15000,windowsHide:true})
     const maintenance=[
       ['task-sync.mjs',['--next',next]],
-      ['memory-tidy.mjs',[]],
+      ['memory-tidy.mjs',['--config',join(root,'isolated-missing-config.yml')]],
       ['backfill-speakers.mjs',['--group-db',group,'--migrate']],
       ['backfill-person-openid.mjs',['--group-db',group,'--migrate']],
     ]
@@ -367,7 +409,19 @@ test('startup and all maintenance entries coordinate on paths with spaces, Unico
       assert.match(refused.stderr,/WHALE_WRITER_BUSY/,name)
       assert.equal(readdirSync(lockDir).length,1)
     }
-    assert.equal(invoke('task-sync.mjs',['--next',next,'--dry-run']).status,0)
+    const previews=[
+      ['task-sync.mjs',['--next',next,'--dry-run']],
+      ['memory-tidy.mjs',['--dry-run','--config',join(root,'isolated-missing-config.yml')]],
+      ['backfill-speakers.mjs',['--group-db',group,'--dry-run']],
+      ['backfill-person-openid.mjs',['--group-db',group,'--dry-run']],
+    ]
+    for(const [name,args] of previews){
+      const preview=invoke(name,args)
+      assert.equal(preview.status,0,name+' '+preview.stderr)
+      assert.equal(readdirSync(lockDir).length,1)
+    }
+    assert.equal(existsSync(join(memoryDir,'backups')),false)
+    assert.equal(owner.prepare('SELECT COUNT(*) AS n FROM task').get().n,0)
     const missing=join(root,'absent')
     assert.throws(()=>openMemory({memoryDir:missing,dbPath:join(missing,'memory.db')}), {code:'WHALE_WRITER_TARGET_UNAVAILABLE'})
     assert.equal(existsSync(missing),false)
