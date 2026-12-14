@@ -3057,15 +3057,24 @@ window.__ModuleLoader__.load({
             try {
               const response = await fetch('/dsh-whale-memory/handover-reminder?session=' + encodeURIComponent(sessionId), {
                 cache: 'no-store', signal: request.signal,
+                headers: { 'x-whale-receipt-check': '1' },
               })
-              const seq = response.ok ? (await response.json()).seq : null
-              if (!request.signal.aborted) setCandidate(Number.isSafeInteger(seq) && seq >= 0 ? { sessionId, seq } : null)
-            } catch { if (!request.signal.aborted) setCandidate(null) }
+              const status = response.ok ? await response.json() : null
+              if (request.signal.aborted) return
+              if (receiptSeq !== null && status?.receiptSeq !== receiptSeq) {
+                closeReceipt(); setReceiptSeq(null)
+              }
+              const seq = status?.seq
+              setCandidate(Number.isSafeInteger(seq) && seq >= 0 ? { sessionId, seq } : null)
+            } catch {
+              if (request.signal.aborted) return
+              closeReceipt(); setReceiptSeq(null); setCandidate(null)
+            }
             if (!request.signal.aborted) timer = setTimeout(refresh, 1600)
           }
           refresh()
           return () => { request.abort(); clearTimeout(timer) }
-        }, [sessionId, execute])
+        }, [sessionId, execute, receiptSeq])
         if (!candidate || candidate.sessionId !== sessionId || acknowledged.current === candidate.seq) return receiptView
         return h('aside', { 'aria-label': '压缩交接提醒', style: { margin: '4px auto', fontSize: '13px' } },
           h('span', null, '压缩完成。继续工作前，先看 INDEX 和交接。 '),

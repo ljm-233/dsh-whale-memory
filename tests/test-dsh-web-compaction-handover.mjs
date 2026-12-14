@@ -171,6 +171,7 @@ try{
    assert.deepEqual(await reminderStatus(sid),{seq:c.endSeq})
    assert.equal((await fetch(origin+'/dsh-whale-memory/handover-reminder?session='+sid)).status,401)
    if(block===2){
+     assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
      patch({compactionHandoverSessionIds:[]})
      await hint.waitFor({state:'hidden',timeout:8500})
      assert.deepEqual(await reminderStatus(sid),{seq:null})
@@ -211,7 +212,18 @@ try{
      await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
      await receiptPane.getByText(realpathSync.native(join(catalogRoot,'db','HANDOVER.md')),{exact:true}).waitFor({timeout:5000})
      assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER_TASK|INDEX_NAV_CHECK_ONLY|default-workspace/)
-     await receiptPane.getByRole('button',{name:'关闭读取诊断'}).click()
+     if(block===1){
+       await receiptPane.getByRole('button',{name:'关闭读取诊断'}).click()
+       await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
+       await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
+     }else{
+       patch({compactionHandoverSessionIds:[]})
+       await receiptPane.waitFor({state:'hidden',timeout:8500})
+       assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
+       patch({compactionHandoverSessionIds:[sid]})
+       await until(async()=>/本轮已查看/.test((await slash('/whale-handover')).data.text))
+       assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
+     }
      const repeat=await slash('/whale-handover')
      assert.match(repeat.data.text,/本轮已查看/)
      assert.doesNotMatch(repeat.data.text,/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:NAV_CHECK_ONLY|TASK|STOP|NEXT)/)

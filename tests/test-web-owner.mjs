@@ -78,20 +78,20 @@ test('file-read receipt needs an owner GET and never enters a shared route', asy
     },
   })
   assert.equal(route.auth, 'required')
-  const call = (method, peer, id = 'session-a') => {
+  const call = async (method, peer, id = 'session-a') => {
     const result = {}
-    route.handler({ method, url: route.path + '?session=' + id }, {
+    await route.handler({ method, url: route.path + '?session=' + id }, {
       writeHead(code, headers) { Object.assign(result,{ code, headers }); return this },
       end(body) { result.body = body && JSON.parse(body) },
     }, peer)
     return result
   }
-  assert.equal(call('GET', { principal: { kind: 'guest' } }).code, 403)
-  assert.equal(call('GET', { ...owner, signal: AbortSignal.abort() }).code, 403)
-  assert.equal(call('POST', owner).code, 405)
+  assert.equal((await call('GET', { principal: { kind: 'guest' } })).code, 403)
+  assert.equal((await call('GET', { ...owner, signal: AbortSignal.abort() })).code, 403)
+  assert.equal((await call('POST', owner)).code, 405)
   assert.equal(reads, 0)
-  assert.deepEqual(call('GET', owner, 'session-b').body, { receipt: null })
-  const ok = call('GET', owner)
+  assert.deepEqual((await call('GET', owner, 'session-b')).body, { receipt: null })
+  const ok = await call('GET', owner)
   assert.deepEqual(ok.body, { receipt: { compactionSeq: 8, files: [] } })
   assert.equal(ok.headers['cache-control'], 'no-store')
   assert.equal(reads, 2)

@@ -1,3 +1,4 @@
+import { createCompactionReminder } from '../lib/surface/compaction-reminder.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -27,7 +28,7 @@ function fixture(t,{section}={}) {
  const register=()=>create().register({register:command=>command})
  const user=(events,overrides={})=>({id,seq:events.at(-1)?.seq??0,readEvents:(start,end)=>events.filter(x=>x.seq>start&&x.seq<=end),...overrides})
  const run=(def,session,extra={})=>def.handler({agent:{session},rawInput:'',attachments:[],...extra})
- return {workspaceRoot,create,register,user,run,restrict:()=>{allowed=[]}}
+ return {workspaceRoot,create,register,user,run,restrict:()=>{allowed=[]},restore:()=>{allowed=[id]}}
 }
 
 test('ambiguous continuation is separate from a new, concrete request',()=>{
@@ -82,7 +83,6 @@ test('invalid registered progress is not consumed and can be corrected in the sa
 })
 
 test('Web reminder is a sequence only, once available until the verified receipt',async t=>{
- const {createCompactionReminder}=await import('../lib/surface/compaction-reminder.mjs')
  const events=transaction(3,'first')
  let enabled=true, allowed=[id], reads=0
  let session={id,header:{isSeeded:false},seq:6,readEvents:(start,end)=>{
@@ -105,7 +105,6 @@ test('Web reminder is a sequence only, once available until the verified receipt
 })
 
 test('Web reminder is suppressed for abort, session replacement or revocation during read',async()=>{
- const {createCompactionReminder}=await import('../lib/surface/compaction-reminder.mjs')
  for(const kind of ['abort','replace','revoke']){
   const abort=new AbortController()
   let allowed=[id], release
@@ -127,17 +126,66 @@ test('receipt records the actual bounded read, not same-name copies or a recreat
  writeFileSync(join(profile,'guide.md'),'PROFILE_COPY_NOT_READ')
  const handover=create(), command=handover.register({register:def=>def})
  const session=user(transaction(3,'first'))
- assert.equal(handover.readReceipt(session),null)
+ assert.equal(handover.readReceipt(session,5),null)
  const result=await run(command,session)
  assert.doesNotMatch(result.text,/PROFILE_COPY_NOT_READ/)
  assert.ok(!result.text.includes(workspaceRoot))
- assert.deepEqual(handover.readReceipt(session),{compactionSeq:5,files:[{
+ assert.deepEqual(handover.readReceipt(session,5),{compactionSeq:5,files:[{
   slot:1,path:'guide.md',resolvedPath:realpathSync.native(join(workspaceRoot,'guide.md')),scope:'prefix',bytes:200,status:'read',
  }]})
  rmSync(join(workspaceRoot,'guide.md'))
  assert.match((await run(command,session)).text,/本轮已查看/)
- assert.equal(handover.readReceipt(session).files[0].bytes,200)
- assert.equal(handover.readReceipt({...session}),null)
+ assert.equal(handover.readReceipt(session,5).files[0].bytes,200)
+ assert.equal(handover.readReceipt({...session},5),null)
  restrict()
- assert.equal(handover.readReceipt(session),null)
+ assert.equal(handover.readReceipt(session,5),null)
+})
+
+function receiptReader(handover,session) {
+ const status=createCompactionReminder({enabled:()=>true,sessionIds:()=>[id],getSession:()=>session})
+ return ()=>status(id,undefined,(current,event)=>handover.readReceipt(current,event.seq))
+}
+
+test('receipt follows the last verified compaction, never an older read',async t=>{
+ const {create,user,run}=fixture(t)
+ const handover=create(), command=handover.register({register:def=>def})
+ const events=transaction(3,'first'), session=user(events,{header:{}})
+ const read=receiptReader(handover,session)
+ await run(command,session)
+ events.push(invocation(6),result(7,5));session.seq=7
+ assert.equal((await read()).compactionSeq,5)
+ events.push(...transaction(8,'second'));session.seq=10
+ assert.equal(await read(),null)
+ await run(command,session)
+ assert.equal((await read()).compactionSeq,10)
+})
+
+test('an in-flight receipt cannot outlive revocation or a changed session revision',async t=>{
+ for(const kind of ['revoke','change']){
+  const {create,user,run,restrict}=fixture(t)
+  const handover=create(), command=handover.register({register:def=>def})
+  const events=transaction(3,'first'), session=user(events,{header:{}})
+  await run(command,session)
+  const read=receiptReader(handover,session)
+  let release
+  session.readEvents=()=>new Promise(resolve=>{release=resolve})
+  const pending=read()
+  if(kind==='revoke')restrict()
+  else session.seq++
+  release(events)
+  assert.equal(await pending,null)
+ }
+})
+
+test('a fresh grant cannot resurrect paths even when nobody polled while revoked',async t=>{
+ const {create,user,run,restrict,restore}=fixture(t)
+ const handover=create(), command=handover.register({register:def=>def})
+ const session=user(transaction(3,'first'),{header:{}})
+ const read=receiptReader(handover,session)
+ await run(command,session)
+ assert.equal((await read()).compactionSeq,5)
+ restrict();restore()
+ assert.equal(await read(),null)
+ assert.match((await run(command,session)).text,/本轮已查看/)
+ assert.equal(await read(),null)
 })
