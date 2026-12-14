@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import test from 'node:test'
+
+const script = new URL('../scripts/verify-endpoints.mjs', import.meta.url)
+function run(file, args, env = {}) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(file, args, { env: { ...process.env, WHALE_VERIFY_COOKIE: '', WHALE_DSH_BIN: '', ...env } })
+    let text = ''
+    p.stdout.on('data', b => { text += b })
+    p.stderr.on('data', b => { text += b })
+    p.once('error', reject)
+    p.once('close', code => resolve({ code, text }))
+  })
+}
+
+const success = {
+  status: { pluginVersion: '0.29.0', dbPath: 'private-path-canary' },
+  selfcheck: { ok: true }, mood: { days: [], recent: [] },
+}
+async function withServer(handler, check) {
+  const server = createServer(handler)
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  try { await check(String(server.address().port)) }
+  finally { await new Promise(resolve => server.close(resolve)) }
+}
+function reply(res, status, data) {
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(data))
+}
+
+test('probes distinguish anonymous from authenticated 401 and keep secrets out of output', async () => {
+  await withServer((req, res) => {
+    if (req.headers.cookie !== 'session=private-cookie-canary') return reply(res, 401, { error: 'private-body-canary' })
+    reply(res, 200, success[req.url.split('/').at(-1)])
+  }, async port => {
+    const env = { WHALE_VERIFY_PORT: port }
+    const blocked = await run(process.execPath, [fileURLToPath(script)], env)
+    assert.equal(blocked.code, 2, blocked.text)
+    assert.equal((blocked.text.match(/端点功能未验证/g) ?? []).length, 3)
+    assert.match(blocked.text, /未由 selfcheck 确认/)
+    const wrong = await run(process.execPath, [fileURLToPath(script)], { ...env, WHALE_VERIFY_COOKIE: 'session=wrong' })
+    assert.equal(wrong.code, 1, wrong.text)
+    assert.match(wrong.text, /已提供凭证，仍未通过鉴权/)
+    const allowed = await run(process.execPath, [fileURLToPath(script)], {
+      ...env, WHALE_VERIFY_COOKIE: 'session=private-cookie-canary',
+    })
+    assert.equal(allowed.code, 0, allowed.text)
+    assert.match(allowed.text, /运行中的插件已响应/)
+    for (const { text } of [blocked, wrong, allowed]) assert.doesNotMatch(text, /private-.*-canary|session=wrong/)
+  })
+})
+
+test('404, 500, bad payloads and connection errors are real failures', async () => {
+  await withServer((req, res) => {
+    if (req.url.endsWith('/status')) return reply(res, 404, {})
+    if (req.url.endsWith('/mood')) return reply(res, 500, {})
+    reply(res, 200, { ok: false })
+  }, async port => {
+    const r = await run(process.execPath, [fileURLToPath(script)], { WHALE_VERIFY_PORT: port })
+    assert.equal(r.code, 1, r.text)
+    assert.match(r.text, /404，端点未找到/)
+    assert.match(r.text, /500，非预期/)
+    assert.match(r.text, /200，但响应不符合预期/)
+  })
+  let port
+  await withServer((_req, _res) => {}, n => { port = n })
+  const down = await run(process.execPath, [fileURLToPath(script)], { WHALE_VERIFY_PORT: port })
+  assert.equal(down.code, 1, down.text)
+  assert.match(down.text, /连接或读取失败/)
+})
+
+test('verify.sh reports missing DSH explicitly and still fails when configured tests fail',
+  { skip: process.platform === 'win32' }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'whale-verify-report-'))
+    try {
+      for (const dir of ['scripts', 'lib', 'tests']) mkdirSync(join(root, dir))
+      const verify = join(root, 'scripts', 'verify.sh')
+      copyFileSync(new URL('../scripts/verify.sh', import.meta.url), verify)
+      copyFileSync(script, join(root, 'scripts', 'verify-endpoints.mjs'))
+      writeFileSync(join(root, 'lib', 'index.mjs'), 'export {}\n')
+      writeFileSync(join(root, 'tests', 'test-unit.mjs'), '')
+      for (const name of ['host', 'turn-durability', 'web-compaction-handover']) {
+        writeFileSync(join(root, 'tests', 'test-dsh-' + name + '.mjs'), 'process.exit(1)\n')
+      }
+      await withServer((req, res) => reply(res, 200, success[req.url.split('/').at(-1)]), async port => {
+        const env = { WHALE_VERIFY_PORT: port }
+        const missing = await run('bash', [verify], env)
+        assert.equal(missing.code, 2, missing.text)
+        assert.match(missing.text, /1 通过 \/ 0 失败 \/ 3 未运行/)
+        assert.doesNotMatch(missing.text, /所有检查通过/)
+        const configured = await run('bash', [verify], { ...env, WHALE_DSH_BIN: '/synthetic' })
+        assert.equal(configured.code, 1, configured.text)
+        assert.match(configured.text, /1 通过 \/ 3 失败 \/ 0 未运行/)
+      })
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })

@@ -21,6 +21,8 @@ mkdirSync(cwd,{recursive:true})
 const catalogRoot=join(home,'已登记的工作资料 #100%')
 mkdirSync(join(catalogRoot,'db'),{recursive:true})
 const seen=[]
+const inlineInput='WEB_INLINE_CODE_SPLIT'
+const inlineParts=['打开 `USER.md`。','再看 `foo_bar.js`。','读完就好。']
 const mock=createServer(async(req,res)=>{
   if(req.url==='/health'){res.writeHead(200).end(); return}
   if(req.method!=='POST'||req.url?.split('?')[0]!=='/v1/messages'){res.writeHead(404).end();return}
@@ -32,7 +34,10 @@ const mock=createServer(async(req,res)=>{
   send('message_start',{message:{id:'msg_fixture_'+seen.length,type:'message',role:'assistant',model:'fixture',content:[],
    stop_reason:null,stop_sequence:null,usage:{input_tokens:9,output_tokens:0}}})
   send('content_block_start',{index:0,content_block:{type:'text',text:''}})
-  send('content_block_delta',{index:0,delta:{type:'text_delta',text:'DSH_MOCK_OK'}})
+  const current=payload.messages?.findLast(entry=>entry.role==='user')
+  const text=current?.content?.some(part=>part.type==='text'&&part.text===inlineInput)
+    ? inlineParts.join('\n\n‹分条›\n\n') : 'DSH_MOCK_OK'
+  send('content_block_delta',{index:0,delta:{type:'text_delta',text}})
   send('content_block_stop',{index:0})
   send('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:5}})
   send('message_stop',{});res.end()
@@ -91,6 +96,20 @@ try{
    return r.ok?(await r.json().catch(()=>null)):null
  })
  await until(async()=>Boolean((await status())?.context))
+ // Check the CLI against this actual authenticated host; fixtures only, no cookies printed.
+ const verifyScript=join(repo,'scripts','verify-endpoints.mjs')
+ const verifyEnv={...env,WHALE_VERIFY_PORT:String(port),WHALE_VERIFY_COOKIE:''}
+ const runVerify=env=>promisify(execFile)(process.execPath,[verifyScript],{env,cwd,timeout:15000})
+ await assert.rejects(runVerify(verifyEnv), error=>{
+   assert.equal(error.code,2)
+   assert.equal((error.stdout.match(/端点功能未验证/g)??[]).length,3)
+   return true
+ })
+ const ownerCookies=(await page.context().cookies(origin)).map(({name,value})=>name+'='+value).join('; ')
+ assert.ok(ownerCookies.length>0)
+ const ownerVerify=await runVerify({...verifyEnv,WHALE_VERIFY_COOKIE:ownerCookies})
+ assert.match(ownerVerify.stdout,/运行中的插件已响应/)
+ console.log('VERIFY_WEB_AUTH_OK: anonymous 401 incomplete, owner selfcheck and all three endpoints pass')
  const editor=page.locator('[contenteditable=true],textarea').filter({visible:true}).last()
  await editor.fill('WEB_RECALL_SETUP',{timeout:8000})
  await editor.press('Enter')
@@ -207,6 +226,13 @@ try{
      assert.doesNotMatch(shown.data.text,/OLD_HEADER|OLD_HISTORY|WORKSPACE_COPY_DO_NOT_READ/)
      await page.getByText('压缩交接 #'+c.endSeq+'（只读）',{exact:false}).first().waitFor({timeout:5000})
      assert.equal((await fetch(origin+receiptPath+sid)).status,401)
+     const diagnosticHeaders=await page.evaluate(async url=>{
+       const r=await fetch(url)
+       return {status:r.status,cache:r.headers.get('cache-control')}
+     },receiptPath+sid)
+     assert.deepEqual(diagnosticHeaders,{status:200,cache:'no-store'})
+     assert.notEqual(sid,'session-f0')
+     assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+'session-f0'),{receipt:null})
      assert.doesNotMatch(shown.data.text,new RegExp('default-workspace'))
      await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
      await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
@@ -223,6 +249,13 @@ try{
        patch({compactionHandoverSessionIds:[sid]})
        await until(async()=>/本轮已查看/.test((await slash('/whale-handover')).data.text))
        assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
+       await page.reload({waitUntil:'domcontentloaded'})
+       // Do not accept an empty loading screen as proof the pane is gone.
+       await page.getByText('压缩交接 #'+c.endSeq+'（只读）',{exact:false}).first().waitFor({timeout:12000})
+       assert.equal(locator().sid,sid,'reload must reopen the same already-viewed session')
+       await receiptPane.waitFor({state:'hidden',timeout:8500})
+       assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
+       console.log('WEB_RECEIPT_RELOAD_OK: no-store, unrelated session empty, reauthorized original still has no old receipt after reload')
      }
      const repeat=await slash('/whale-handover')
      assert.match(repeat.data.text,/本轮已查看/)
@@ -235,6 +268,16 @@ try{
  const resumed=await say('继续盘点这个仓库')
  assert.doesNotMatch(JSON.stringify(resumed),/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:NAV_CHECK_ONLY|TASK|STOP|NEXT)/)
  assert.equal(traces.length,2)
+ const requestsBeforeInline=seen.length
+ await say(inlineInput)
+ const shaped=page.locator('[data-whale-final-body-count="3"]')
+ await shaped.waitFor({state:'visible',timeout:8000})
+ assert.deepEqual(await shaped.locator('[data-whale-final-body-part]').allTextContents(),inlineParts.map(x=>x.replaceAll('`','')))
+ assert.deepEqual(await shaped.locator('code').allTextContents(),['USER.md','foo_bar.js'])
+ assert.doesNotMatch(await page.locator('body').innerText(),/‹分条›/)
+ assert.equal(seen.length,requestsBeforeInline+1,'showing the bubbles must not invoke the model again')
+ console.log('WEB_INLINE_CODE_SPLIT_OK: three visible bubbles, two native code elements, no raw delimiters')
+
  console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,configuredRootBeatsWorkspaceCopy:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
 
 }catch(e){

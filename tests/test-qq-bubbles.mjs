@@ -3,10 +3,10 @@ import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 let client
 runInNewContext(readFileSync(new URL('../client.js',import.meta.url),'utf8'), {
-  window:{__ModuleLoader__:{load:({factory})=>{client=factory(id=>id==='react'?{createElement(){}}:undefined)}}},
+  window:{__ModuleLoader__:{load:({factory})=>{client=factory(id=>id==='react'?{createElement:(type,props,...children)=>({type,props,children})}:undefined)}}},
 })
 assert.ok(client)
-const {splitBodyNode,qqInputNode,ordinaryQqNode}=client.__test
+const {splitBodyNode,qqInputNode,ordinaryQqNode,inlinePieces,matchSplitBody}=client.__test
 const turn=17,location={kind:'turn',turn:{turn}},input='seeded-qq-input'
 const evt=(type,data)=>({type,data:{turn,...data}})
 const inputEvent={type:'user/message',data:{id:input,source:{kind:'user',rpcId:'qq-11111111-2222-4333-8444-555555555555'}}}
@@ -29,4 +29,24 @@ function project(text) {
 assert.deepEqual(Array.from(project('甲\n‹分条›\n乙').data.parts),['甲','乙'])
 assert.equal(project('只是普通回复。'),null)
 assert.equal(project('甲\n‹分条›\n[链接](https://example.test)'),null)
+const marked = '查 `USER.md`\n‹分条›\n跑 `npm run hi_jm`\n‹分条›\n完成'
+const shape = project(marked).data
+assert.deepEqual(Array.from(shape.parts),['查 `USER.md`','跑 `npm run hi_jm`','完成'])
+const pieces = inlinePieces(shape.parts[0])
+assert.equal(pieces[0],'查 ')
+assert.equal(pieces[1].type,'code')
+assert.equal(pieces[1].children[0],'USER.md')
+const body = {
+  textContent:'查 USER.md‹分条›跑 npm run hi_jm‹分条›完成',
+  closest:()=>null,
+  querySelectorAll:()=>['USER.md','npm run hi_jm'].map(textContent=>({textContent,closest:()=>null})),
+}
+const anchor={closest:()=>({querySelectorAll:()=>[body]})}
+assert.equal(matchSplitBody(anchor,shape),body)
+body.querySelectorAll=()=>[]
+assert.equal(matchSplitBody(anchor,shape),null,'must not hide another matching but unformatted body')
+for(const example of ['未闭合 `USER.md', '```md\n内容\n```', '- `清单`', '> `引用`',
+  '[链接](https://example.test) `x`', '``双反引号``', '\\`转义`', '` 前导空格`'])
+  assert.equal(project('甲\n‹分条›\n'+example),null,example)
+assert.equal(project('甲 `跨段\n‹分条›\n反引号`'),null)
 console.log('QQ source, ordinary bubbles, and one-pass split projection passed')

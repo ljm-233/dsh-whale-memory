@@ -1479,6 +1479,25 @@ window.__ModuleLoader__.load({
       && text.length > 0 && text.length <= 420
       && !/[\u0000-\u001f\u007f\x60*_[\]<>|\\~]|‹\s*分\s*›|(?:https?:\/\/|www\.)/iu.test(text)
       && !/^(?:[-+#]\s|\d+[.)、]\s*|[一二三四五六七八九十]+、)/u.test(text)
+    // Preserve the existing restrictions outside intact, single-line code spans.
+    const inlineCodeToken = /\x60([^\x60]+)\x60/gu
+    const splitBodyInline = text => {
+      if (typeof text !== 'string' || text.length > 420
+        || /[\u0000-\u001f\u007f<>\\]|\x60{2}|‹\s*分(?:条)?\s*›/u.test(text)) return false
+      return splitBodyPlain(text.replace(inlineCodeToken,(span,code)=>code===code.trim()?'•':span))
+    }
+    const inlinePieces = part => {
+      const out = []
+      let next = 0
+      for (const m of part.matchAll(inlineCodeToken)) {
+        if (m.index > next) out.push(part.slice(next,m.index))
+        out.push(h('code',{key:m.index,style:{fontFamily:'monospace',padding:'0 3px',
+          borderRadius:4,background:'color-mix(in srgb,currentColor 9%,transparent)'}},m[1]))
+        next = m.index + m[0].length
+      }
+      if (next < part.length) out.push(part.slice(next))
+      return out
+    }
     const splitBodyFinal = (data, proposed) => {
       const blocks = data?.message?.content
       if (!Array.isArray(blocks) || !blocks.every(b => ['text', 'thinking', 'reasoning'].includes(b?.type))) return null
@@ -1489,7 +1508,7 @@ window.__ModuleLoader__.load({
     const splitBodyMarker = text => {
       if (!text.includes('‹分条›')) return null
       const parts=text.trim().split(/(?:^|\r?\n)[ \t]*‹分条›[ \t]*(?=\r?\n|$)/gu).map(part=>part.trim())
-      return [2,3].includes(parts.length) && parts.every(part=>splitBodyPlain(part) && !part.includes('‹分条›')) ? parts : null
+      return [2,3].includes(parts.length) && parts.every(splitBodyInline) ? parts : null
     }
     const splitBodyNode = {
       kind: SPLIT_BODY_KIND, target: 'chat',
@@ -1541,15 +1560,22 @@ window.__ModuleLoader__.load({
     }
     const compactBody = text => text.replace(/\s+/gu,'')
     // RC.1 doesn't expose a replace-only assistant text slot. Match one
-    // exact visible plain-text body in the same ChatView and turn, otherwise
+    // exact visible body (including inline code) in the same ChatView and turn, otherwise
     // leave the original as-is. Cleanup restores the native body on unmount.
     const matchSplitBody = (anchor, data) => {
       const chat = anchor?.closest('[data-conversation-overscroll]')
-      if (!chat || !Number.isSafeInteger(data?.turn) || !data.parts?.every(splitBodyPlain)) return null
+      if (!chat || !Number.isSafeInteger(data?.turn) || !data.parts?.every(data.original == null ? splitBodyPlain : splitBodyInline)) return null
       const candidates = chat.querySelectorAll('[data-chat-flow-kind="assistant-step"][data-chat-turn="'+data.turn+'"] [data-text-interaction-source]')
-      const wanted = compactBody(data.original ?? data.parts.join(''))
-      const hits = [...candidates].filter(body => !body.closest('[data-turn-process-inline],[data-chat-group-part="reasoning"]')
-        && compactBody(body.textContent || '') === wanted)
+      const original = data.original ?? data.parts.join('')
+      const code = Array.from(original.matchAll(inlineCodeToken),m=>m[1])
+      const wanted = compactBody(original.replace(inlineCodeToken,'$1'))
+      const hits = [...candidates].filter(body => {
+        if (body.closest('[data-turn-process-inline],[data-chat-group-part="reasoning"]')
+          || compactBody(body.textContent || '') !== wanted) return false
+        if (!code.length) return true
+        const actual = Array.from(body.querySelectorAll('code'))
+        return actual.length === code.length && actual.every((tag,i)=>!tag.closest('pre') && tag.textContent === code[i])
+      })
       return hits.length === 1 ? hits[0] : null
     }
     const SplitFinalBody = ({node}) => {
@@ -1585,7 +1611,7 @@ window.__ModuleLoader__.load({
         style:show?{display:'grid',gap:8,margin:'8px 0 12px'}:undefined},
         ...(show?data.parts.map((part,index)=>h('div',{key:index,'data-whale-final-body-part':String(index+1),
           style:{width:'fit-content',maxWidth:'100%',whiteSpace:'pre-wrap',overflowWrap:'anywhere',padding:'8px 12px',
-            background:'color-mix(in srgb, currentColor 7%, transparent)',borderRadius:12}},part)):[]))
+            background:'color-mix(in srgb, currentColor 7%, transparent)',borderRadius:12}},...inlinePieces(part))):[]))
     }
     const QQ_INPUT_KIND = 'whale-qq-input-channel'
     const QQ_ORDINARY_KIND = 'whale-qq-ordinary-bubble'
@@ -3109,7 +3135,7 @@ window.__ModuleLoader__.load({
     exports.inject = ['slots']
     /** 纯函数，自检直接调，不用起浏览器。 */
     exports.__test = {
-      splitBodyNode, splitBodyFinal, matchSplitBody, qqInputNode, ordinaryQqNode,
+      splitBodyNode, splitBodyFinal, matchSplitBody, inlinePieces, qqInputNode, ordinaryQqNode,
       pick, writePath, resetPath, normalizeNumber, GROUPS, ZONES, ACTIONS, statusChipsOf, effectiveContextOf, writeStateOf,
       // 页签：地址栏/localStorage 两条路子都是纯函数，测试里直接调，不用起浏览器。
       TAB_KEY, parseTabHash, tabOf,
