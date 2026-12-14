@@ -197,6 +197,13 @@ const post = (path, body, { raw, peer = { principal: { kind: 'owner' } }, before
   assert.equal(empty.body.total, 0, '一开始没有日记')
 
   // 强制写一篇：测试环境里没有模型，走的是兜底文案
+  const diaryPath = '/dsh-whale-memory/diary'
+  for (const raw of ['{broken', '[]', 'null', '{"day":"2026-02-30"}', '{"day":null}']) {
+    assert.equal((await post(diaryPath, {}, { raw })).status, 400)
+  }
+  const oversized = JSON.stringify({ note: '字'.repeat(22000) })
+  assert.equal((await post(diaryPath, {}, { raw: oversized })).status, 413)
+  assert.equal((await call(diaryPath)).body.total, 0, 'invalid input must not generate a diary')
   const written = await post('/dsh-whale-memory/diary', {})
   assert.equal(written.status, 200)
   assert.equal(written.body.written, true)
