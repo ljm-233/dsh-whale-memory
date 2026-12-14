@@ -1,39 +1,54 @@
 #!/usr/bin/env bash
-# 说「改好了」之前必须先跑这个。
-#
-# 2026-11-09 立的：今天七次重启，全是因为我拿「本地测试绿了」当「功能通了」。
-# 这个脚本把该验的四层一次跑完，任何一层红就不许报好。
-#   1 能不能加载   2 端点通不通   3 工具在不在   4 测试绿不绿
+# Run from any directory. Exit 0: all passed; 1: failed; 2: incomplete.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 fail=0
+incomplete=0
 say() { printf '%s\n' "$*"; }
 
-say "── 1/4 加载 ──"
-if node -e "import('./lib/index.mjs').then(()=>process.exit(0)).catch(e=>{console.error(e.message);process.exit(1)})" 2>/dev/null; then
-  say "  OK  lib/index.mjs 能加载"
+say "── 1/3 源码加载 ──"
+if node -e "import('./lib/index.mjs')" 2>/dev/null; then
+  say "  OK  lib/index.mjs 能导入"
 else
-  say "  FAIL 加载不了"; fail=1
+  say "  FAIL lib/index.mjs 导入失败"; fail=1
 fi
 
-say "── 2/4 端点 ──"
-for p in status selfcheck mood; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:3080/dsh-whale-memory/$p" 2>/dev/null)
-  if [ "$code" = "200" ]; then say "  OK  /$p 200"; else say "  FAIL /$p $code（宿主没起或插件没挂上）"; fail=1; fi
-done
+say "── 2/3 端点与 selfcheck ──"
+# Avoid inheriting a caller's errexit; keep all three sections in the report.
+if node scripts/verify-endpoints.mjs; then
+  :
+else
+  case "$?" in
+    2) incomplete=1 ;;
+    *) fail=1 ;;
+  esac
+fi
 
-say "── 3/4 工具 ──"
-tools=$(curl -s --max-time 5 http://127.0.0.1:3080/dsh-whale-memory/selfcheck 2>/dev/null | head -c 400)
-if [ -n "$tools" ]; then say "  OK  selfcheck 有返回"; else say "  FAIL selfcheck 空"; fail=1; fi
-
-say "── 4/4 测试 ──"
-pass=0; bad=0; names=""
+say "── 3/3 测试 ──"
+pass=0; bad=0; skipped=0
 for t in tests/test-*.mjs; do
-  if node "$t" >/dev/null 2>&1; then pass=$((pass+1)); else bad=$((bad+1)); names="$names $(basename "$t")"; fi
+  name=${t##*/}
+  case "$name" in
+    test-dsh-host.mjs|test-dsh-turn-durability.mjs|test-dsh-web-compaction-handover.mjs)
+      if [ -z "${WHALE_DSH_BIN:-}" ]; then
+        say "  SKIP $name（缺 WHALE_DSH_BIN）"
+        skipped=$((skipped+1))
+        continue
+      fi
+      ;;
+  esac
+  if node "$t" >/dev/null 2>&1; then
+    pass=$((pass+1))
+  else
+    say "  FAIL $name"
+    bad=$((bad+1))
+  fi
 done
-say "  $pass 过 / $bad 挂$names"
+say "  $pass 通过 / $bad 失败 / $skipped 未运行"
 [ "$bad" -gt 0 ] && fail=1
+[ "$skipped" -gt 0 ] && incomplete=1
 
 say ""
-if [ "$fail" -eq 0 ]; then say "全绿。可以说「改好了」，并附上这份输出。"; else say "有红。不许说改好了。"; fi
-exit "$fail"
+if [ "$fail" -eq 1 ]; then say "有失败；请查看具体分项。"; exit 1; fi
+if [ "$incomplete" -eq 1 ]; then say "已运行的检查无失败，但验收未完成。"; exit 2; fi
+say "所有检查通过。"
