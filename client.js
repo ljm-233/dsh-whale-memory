@@ -1479,6 +1479,25 @@ window.__ModuleLoader__.load({
       && text.length > 0 && text.length <= 420
       && !/[\u0000-\u001f\u007f\x60*_[\]<>|\\~]|‹\s*分\s*›|(?:https?:\/\/|www\.)/iu.test(text)
       && !/^(?:[-+#]\s|\d+[.)、]\s*|[一二三四五六七八九十]+、)/u.test(text)
+    // Preserve the existing restrictions outside intact, single-line code spans.
+    const inlineCodeToken = /\x60([^\x60]+)\x60/gu
+    const splitBodyInline = text => {
+      if (typeof text !== 'string' || text.length > 420
+        || /[\u0000-\u001f\u007f<>\\]|\x60{2}|‹\s*分(?:条)?\s*›/u.test(text)) return false
+      return splitBodyPlain(text.replace(inlineCodeToken,(span,code)=>code===code.trim()?'•':span))
+    }
+    const inlinePieces = part => {
+      const out = []
+      let next = 0
+      for (const m of part.matchAll(inlineCodeToken)) {
+        if (m.index > next) out.push(part.slice(next,m.index))
+        out.push(h('code',{key:m.index,style:{fontFamily:'monospace',padding:'0 3px',
+          borderRadius:4,background:'color-mix(in srgb,currentColor 9%,transparent)'}},m[1]))
+        next = m.index + m[0].length
+      }
+      if (next < part.length) out.push(part.slice(next))
+      return out
+    }
     const splitBodyFinal = (data, proposed) => {
       const blocks = data?.message?.content
       if (!Array.isArray(blocks) || !blocks.every(b => ['text', 'thinking', 'reasoning'].includes(b?.type))) return null
@@ -1489,7 +1508,7 @@ window.__ModuleLoader__.load({
     const splitBodyMarker = text => {
       if (!text.includes('‹分条›')) return null
       const parts=text.trim().split(/(?:^|\r?\n)[ \t]*‹分条›[ \t]*(?=\r?\n|$)/gu).map(part=>part.trim())
-      return [2,3].includes(parts.length) && parts.every(part=>splitBodyPlain(part) && !part.includes('‹分条›')) ? parts : null
+      return [2,3].includes(parts.length) && parts.every(splitBodyInline) ? parts : null
     }
     const splitBodyNode = {
       kind: SPLIT_BODY_KIND, target: 'chat',
@@ -1541,15 +1560,22 @@ window.__ModuleLoader__.load({
     }
     const compactBody = text => text.replace(/\s+/gu,'')
     // RC.1 doesn't expose a replace-only assistant text slot. Match one
-    // exact visible plain-text body in the same ChatView and turn, otherwise
+    // exact visible body (including inline code) in the same ChatView and turn, otherwise
     // leave the original as-is. Cleanup restores the native body on unmount.
     const matchSplitBody = (anchor, data) => {
       const chat = anchor?.closest('[data-conversation-overscroll]')
-      if (!chat || !Number.isSafeInteger(data?.turn) || !data.parts?.every(splitBodyPlain)) return null
+      if (!chat || !Number.isSafeInteger(data?.turn) || !data.parts?.every(data.original == null ? splitBodyPlain : splitBodyInline)) return null
       const candidates = chat.querySelectorAll('[data-chat-flow-kind="assistant-step"][data-chat-turn="'+data.turn+'"] [data-text-interaction-source]')
-      const wanted = compactBody(data.original ?? data.parts.join(''))
-      const hits = [...candidates].filter(body => !body.closest('[data-turn-process-inline],[data-chat-group-part="reasoning"]')
-        && compactBody(body.textContent || '') === wanted)
+      const original = data.original ?? data.parts.join('')
+      const code = Array.from(original.matchAll(inlineCodeToken),m=>m[1])
+      const wanted = compactBody(original.replace(inlineCodeToken,'$1'))
+      const hits = [...candidates].filter(body => {
+        if (body.closest('[data-turn-process-inline],[data-chat-group-part="reasoning"]')
+          || compactBody(body.textContent || '') !== wanted) return false
+        if (!code.length) return true
+        const actual = Array.from(body.querySelectorAll('code'))
+        return actual.length === code.length && actual.every((tag,i)=>!tag.closest('pre') && tag.textContent === code[i])
+      })
       return hits.length === 1 ? hits[0] : null
     }
     const SplitFinalBody = ({node}) => {
@@ -1585,7 +1611,7 @@ window.__ModuleLoader__.load({
         style:show?{display:'grid',gap:8,margin:'8px 0 12px'}:undefined},
         ...(show?data.parts.map((part,index)=>h('div',{key:index,'data-whale-final-body-part':String(index+1),
           style:{width:'fit-content',maxWidth:'100%',whiteSpace:'pre-wrap',overflowWrap:'anywhere',padding:'8px 12px',
-            background:'color-mix(in srgb, currentColor 7%, transparent)',borderRadius:12}},part)):[]))
+            background:'color-mix(in srgb, currentColor 7%, transparent)',borderRadius:12}},...inlinePieces(part))):[]))
     }
     const QQ_INPUT_KIND = 'whale-qq-input-channel'
     const QQ_ORDINARY_KIND = 'whale-qq-ordinary-bubble'
@@ -3011,6 +3037,100 @@ window.__ModuleLoader__.load({
 
       const Guarded = () => h(SectionBoundary, null, h(Panel))
 
+      const Reminder = ({ sessionId, execute }) => {
+        const [candidate, setCandidate] = React.useState(null)
+        const [busy, setBusy] = React.useState(false)
+        const [failedSeq, setFailedSeq] = React.useState(null)
+        const acknowledged = React.useRef(null)
+        const [receiptStatus, setReceiptStatus] = React.useState(null)
+        const receiptSeq = receiptStatus?.seq ?? null
+        const receiptRevision = receiptStatus?.revision ?? null
+        const [receipt, setReceipt] = React.useState(null)
+        const receiptRequest = React.useRef(null)
+        React.useEffect(() => () => receiptRequest.current?.abort(), [sessionId])
+        const closeReceipt = () => {
+          receiptRequest.current?.abort()
+          setReceipt(null)
+        }
+        const openReceipt = async () => {
+          closeReceipt()
+          const request = new AbortController()
+          receiptRequest.current = request
+          setReceipt({ loading: true })
+          try {
+            const response = await fetch('/dsh-whale-memory/work-file-receipt?session=' + encodeURIComponent(sessionId), {
+              cache: 'no-store', signal: request.signal,
+            })
+            const wire = response.ok ? (await response.json()).receipt : null
+            if (!request.signal.aborted) setReceipt(wire?.compactionSeq === receiptSeq && wire?.revision === receiptRevision && Array.isArray(wire.files)
+              ? { files: wire.files } : {})
+          } catch { if (!request.signal.aborted) setReceipt({}) }
+        }
+        const receiptView = receiptSeq === null ? null : h('aside', { 'aria-label': '工作文件读取诊断', style: { fontSize: '13px' } },
+          h('button', { type: 'button', onClick: receipt ? closeReceipt : openReceipt }, receipt ? '关闭读取诊断' : '查看实际读取路径'),
+          !receipt ? null : receipt.loading ? h('p', null, '正在查看…') : !receipt.files?.length
+            ? h('p', null, '没有本次交接可核对的文件读取。不会按同名文件替代。')
+            : h('div', null,
+              h('p', null, '压缩交接 #' + receiptSeq + '：仅列出插件实际读取的文件，不代表模型读完了。'),
+              h('ul', null, ...receipt.files.map(file => h('li', { key: file.slot },
+                h('code', { style: { overflowWrap: 'anywhere' } }, file.resolvedPath),
+                '；' + (file.scope === 'prefix' ? '文件开头' : '进度段快照') + '，' + file.bytes + ' 字节',
+                ['read', 'progress', 'empty'].includes(file.status) ? '' : '（未采用）')))),
+        )
+        React.useEffect(() => {
+          if (typeof sessionId !== 'string' || !execute) return
+          const request = new AbortController()
+          let timer
+          const refresh = async () => {
+            try {
+              const response = await fetch('/dsh-whale-memory/handover-reminder?session=' + encodeURIComponent(sessionId), {
+                cache: 'no-store', signal: request.signal,
+                headers: { 'x-whale-receipt-check': '1' },
+              })
+              const status = response.ok ? await response.json() : null
+              if (request.signal.aborted) return
+              const hasReceipt = Number.isSafeInteger(status?.receiptSeq) && status.receiptSeq >= 0
+                && Number.isSafeInteger(status?.receiptRevision) && status.receiptRevision > 0
+              const nextReceiptSeq = hasReceipt ? status.receiptSeq : null
+              const nextReceiptRevision = hasReceipt ? status.receiptRevision : null
+              if (nextReceiptSeq !== receiptSeq || nextReceiptRevision !== receiptRevision) {
+                closeReceipt()
+                setReceiptStatus(hasReceipt ? { seq: nextReceiptSeq, revision: nextReceiptRevision } : null)
+              }
+              const seq = status?.seq
+              setCandidate(Number.isSafeInteger(seq) && seq >= 0 ? { sessionId, seq } : null)
+            } catch {
+              if (request.signal.aborted) return
+              closeReceipt(); setReceiptStatus(null); setCandidate(null)
+            }
+            if (!request.signal.aborted) timer = setTimeout(refresh, 1600)
+          }
+          refresh()
+          return () => { request.abort(); clearTimeout(timer) }
+        }, [sessionId, execute, receiptSeq, receiptRevision])
+        if (!candidate || candidate.sessionId !== sessionId || acknowledged.current === candidate.seq) return receiptView
+        return h(React.Fragment, null, receiptView, h('aside', { 'aria-label': '压缩交接提醒', style: { margin: '4px auto', fontSize: '13px' } },
+          h('span', null, '压缩完成。继续工作前，先看 INDEX 和交接。 '),
+          h('button', { type: 'button', disabled: busy, onClick: async () => {
+            setBusy(true); setFailedSeq(null); closeReceipt()
+            try {
+              const result = await execute('/whale-handover')
+              if (result?.ok !== true || result.value?.result?.kind !== 'success') { setFailedSeq(candidate.seq); return }
+              acknowledged.current = candidate.seq
+              setCandidate(null)
+            } catch { setFailedSeq(candidate.seq) }
+            finally { setBusy(false) }
+          } }, failedSeq === candidate.seq ? '打开失败，再试一次' : '查看交接')))
+      }
+      if (typeof ctx.inject === 'function') ctx.inject(['remote.commands'], remoteCtx => slots.inject('conversation.input.dock', () => slots.register({
+        name: 'conversation.input.dock', id: NS + '-handover-reminder', order: 30,
+        inject: sessionId => {
+          const commands = remoteCtx.get('remote')?.commands
+          return { sessionId,
+            execute: typeof commands?.execute === 'function' ? line => commands.execute(sessionId, line, []) : null }
+        },
+      }, props => h(SectionBoundary, null, h(Reminder, { ...props, key: props.sessionId })))))
+
       slots.inject('settings.section', () => slots.register(
         { name: 'settings.section', id: NS, order: 60, label: () => '鲸娘记忆' },
         Guarded,
@@ -3021,7 +3141,7 @@ window.__ModuleLoader__.load({
     exports.inject = ['slots']
     /** 纯函数，自检直接调，不用起浏览器。 */
     exports.__test = {
-      splitBodyNode, splitBodyFinal, matchSplitBody, qqInputNode, ordinaryQqNode,
+      splitBodyNode, splitBodyFinal, matchSplitBody, inlinePieces, qqInputNode, ordinaryQqNode,
       pick, writePath, resetPath, normalizeNumber, GROUPS, ZONES, ACTIONS, statusChipsOf, effectiveContextOf, writeStateOf,
       // 页签：地址栏/localStorage 两条路子都是纯函数，测试里直接调，不用起浏览器。
       TAB_KEY, parseTabHash, tabOf,

@@ -28,8 +28,9 @@ const server = createServer(async (req, res) => {
     const body = JSON.parse(raw)
     if (req.url === '/embed') {
       if (body.texts?.includes(prompt)) embedRequests++
+      res.writeHead(200, { 'content-type':'application/json' }).flushHeaders()
       await new Promise(done => setTimeout(done, 1400))
-      if (!res.destroyed) res.writeHead(200, { 'content-type':'application/json' }).end(JSON.stringify({ vectors:body.texts.map(() => [1,0]) }))
+      if (!res.destroyed) res.end(JSON.stringify({ vectors:body.texts.map(() => [1,0]) }))
       return
     }
     if (req.url !== '/v1/messages') { res.writeHead(404).end(); return }
@@ -56,6 +57,10 @@ try {
     DEEPSEEK_BASE_URL:url+'/v1', DEEPSEEK_API_KEY:'synthetic-loopback-only',
     DSH_TELEMETRY_DISABLED:'1', DSH_TELEMETRY_MODE:'DISABLED', EMBED_URL:url, NO_PROXY:'localhost,127.0.0.1' }
   const run = (args) => promisify(execFile)(process.execPath, args, { cwd:root, env, timeout:40000 })
+  const version = (await run([bin, '--version'])).stdout.trim()
+  if (process.env.WHALE_EXPECTED_DSH_VERSION) {
+    assert.equal(version, process.env.WHALE_EXPECTED_DSH_VERSION, 'wrong DSH binary for this lane')
+  }
   await run([bin,'--profile',profile,'--from-default-profile','headless','--dump-config'])
   await run([join(repo,'scripts','install-local.mjs'),'--profile',profileDir])
   writeFileSync(join(profileDir,'cordis.patch.yml'), [
@@ -74,7 +79,7 @@ try {
     assert.equal(rows.length,1,'the completed turn must survive host disposal exactly once')
     assert.equal(rows[0].a,'DURABILITY_OK')
     assert.equal(db.prepare('SELECT count(*) AS n FROM entry_evidence WHERE entry_id=?').get(rows[0].id).n,2)
-    console.log('TURN_DURABILITY_OK: retained once at graceful RC1 exit; vector present = '+(rows[0].vecBytes !== null))
+    console.log(`TURN_DURABILITY_OK: retained once at graceful DSH ${version} exit; vector present = ${rows[0].vecBytes !== null}`)
   } finally { db.close() }
 } finally {
   server.closeAllConnections()
