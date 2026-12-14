@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { admitLeasedPinnedMemory, admitPinnedMemory } from '../lib/core/schema.mjs'
 import { admitExistingStore } from '../lib/core/store-startup-admission.mjs'
 
 const pin = Object.freeze({ instanceId: randomUUID(), storeId: randomUUID() })
@@ -160,4 +162,170 @@ test('a failing post-initialization check is redacted, then closes the connectio
   }
   assert.deepEqual(h.run(), { status: 'denied', reason: 'verification-unavailable' })
   assert.equal(h.calls.at(-1), 'close')
+})
+
+function sqliteFixture(dir, owner) {
+  mkdirSync(dir)
+  const file = join(dir, 'memory.db')
+  const seed = new DatabaseSync(file)
+  try {
+    seed.exec('CREATE TABLE whale_store_owner(slot INTEGER, version INTEGER, instanceId TEXT, storeId TEXT)')
+    seed.prepare('INSERT INTO whale_store_owner VALUES (?, ?, ?, ?)').run(1, 1, owner.instanceId, owner.storeId)
+  } finally { seed.close() }
+  const st = statSync(file,{bigint:true})
+  const target = {state:'existing',canonical:true,links:1,physicalIdentity:Symbol(),
+    writerIdentity:{deviceId:String(st.dev),fileId:String(st.ino)}}
+  let opened
+  let verified
+  let opens = 0
+  let closes = 0
+  const adapter = {
+    // This owns a stopped synthetic fixture, not a physical guard.
+    probe: () => target,
+    openGuardedExisting(t) { assert.equal(t,target); opens++; return opened = new DatabaseSync(file) },
+    isGuardHeld: (db, t) => db === opened && t === target && db.isOpen,
+    readMarkers(db) {
+      assert.equal(db,opened)
+      verified=db
+      assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='entries'").get(), undefined)
+      return db.prepare('SELECT slot, version, instanceId, storeId FROM whale_store_owner LIMIT 2').all()
+    },
+    close(db) { assert.equal(db,opened); closes++; db.close() },
+  }
+  return {file,adapter,getOpened:()=>opened,getVerified:()=>verified,counts:()=>[opens,closes]}
+}
+
+test('guarded startup runs real schema initialization only on the verified SQLite handle', t => {
+  const root = mkdtempSync(join(tmpdir(),'whale-store-schema-guarded-'))
+  t.after(() => rmSync(root,{recursive:true,force:true}))
+  const altPin = {instanceId:randomUUID(),storeId:randomUUID()}
+  for (const [dir, expected] of [['first',pin],['second',altPin]]) {
+    const profile = join(root,dir)
+    const {adapter,getOpened,getVerified,counts} = sqliteFixture(profile,expected)
+    const result = admitPinnedMemory({pin:expected,adapter,memoryDir:profile})
+    assert.equal(result.status,'admitted')
+    try {
+      assert.equal(result.connection,getOpened())
+      assert.equal(result.connection,getVerified())
+      assert.deepEqual(counts(),[1,0])
+      assert.equal(result.connection.prepare('SELECT COUNT(*) AS n FROM entries').get().n,0)
+      assert.equal(result.connection.prepare('PRAGMA journal_mode').get().journal_mode,'wal')
+    } finally { result.connection.close() }
+  }
+})
+
+test('wrong owner or missing guard does not migrate, create sidecars, create a directory or fall back', t => {
+  const root = mkdtempSync(join(tmpdir(),'whale-store-schema-denied-'))
+  t.after(() => rmSync(root,{recursive:true,force:true}))
+  const profile = join(root,'confirmed')
+  const {file,adapter,counts,getOpened} = sqliteFixture(profile,pin)
+  const absent = join(root, 'no-fallback')
+  const before = readFileSync(file)
+  assert.deepEqual(admitPinnedMemory({pin:{...pin,storeId:randomUUID()},adapter,memoryDir:absent}),
+    {status:'denied',reason:'owner-mismatch'})
+  assert.deepEqual(counts(),[1,1])
+  assert.equal(getOpened().isOpen,false)
+  assert.deepEqual(readFileSync(file),before)
+  assert.deepEqual(readdirSync(profile),['memory.db'])
+  assert.equal(existsSync(absent),false)
+  assert.deepEqual(admitPinnedMemory({pin,memoryDir:absent}),{status:'denied',reason:'verification-unavailable'})
+  assert.equal(existsSync(absent),false)
+})
+
+const startupModule = new URL('../lib/core/schema.mjs', import.meta.url).href
+const secondWriter = ({ file, lockDir, expected, crash = false }) => JSON.parse(execFileSync(process.execPath, [
+  '--input-type=module', '-e', `
+  import { DatabaseSync } from 'node:sqlite'
+  import { statSync } from 'node:fs'
+  import { dirname } from 'node:path'
+  import { admitLeasedPinnedMemory } from ${JSON.stringify(startupModule)}
+  const [file,lockDir,pinJson,crash] = process.argv.slice(1)
+  const st = statSync(file,{bigint:true})
+  const target = { state:'existing', canonical:true, links:Number(st.nlink), physicalIdentity:Symbol(),
+    writerIdentity:{deviceId:String(st.dev),fileId:String(st.ino)} }
+  let opens=0, handle
+  const result=admitLeasedPinnedMemory({
+    pin:JSON.parse(pinJson), lockDir, memoryDir:dirname(file),
+    adapter: {
+      probe:()=>target,
+      openGuardedExisting(t) { if(t!==target) throw new Error('wrong test target'); opens++; return handle=new DatabaseSync(file) },
+      isGuardHeld:(db,t)=>db===handle && t===target && db.isOpen,
+      readMarkers:db=>db.prepare('SELECT slot,version,instanceId,storeId FROM whale_store_owner LIMIT 2').all(),
+      close:db=>db.close(),
+    },
+  })
+  if (result.status==='admitted' && crash!=='true') result.close()
+  process.stdout.write(JSON.stringify({status:result.status,reason:result.reason,opens}))
+  `, file, lockDir, JSON.stringify(expected), String(crash),
+], { encoding:'utf8', timeout:8000 }))
+
+test('cooperating processes cannot both acquire the same file, but different files remain independent', t => {
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'whale-shared-writer-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const lockDir=join(root,'leases')
+  mkdirSync(lockDir)
+  const first=sqliteFixture(join(root,'fish-a'),pin)
+  const otherPin={instanceId:randomUUID(),storeId:randomUUID()}
+  const other=sqliteFixture(join(root,'fish-b'),otherPin)
+  const a=admitLeasedPinnedMemory({adapter:first.adapter,pin,lockDir,memoryDir:join(root,'fish-a')})
+  assert.equal(a.status,'admitted')
+  try {
+    assert.deepEqual(secondWriter({file:first.file,lockDir,expected:pin}),
+      {status:'denied',reason:'writer-already-active',opens:0})
+    assert.deepEqual(secondWriter({file:other.file,lockDir,expected:otherPin}),
+      {status:'admitted',opens:1})
+    assert.ok(a.connection.isOpen)
+    assert.equal(readdirSync(lockDir).length,1)
+  } finally { a.close() }
+  assert.deepEqual(readdirSync(lockDir),[])
+  assert.deepEqual(secondWriter({file:first.file,lockDir,expected:pin}),{status:'admitted',opens:1})
+  assert.deepEqual(readdirSync(lockDir),[])
+})
+
+test('a process that exits without cleanup leaves a claim; nothing automatically steals it', t => {
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'whale-abandoned-writer-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const lockDir=join(root,'leases')
+  mkdirSync(lockDir)
+  const {file}=sqliteFixture(join(root,'fish'),pin)
+  assert.deepEqual(secondWriter({file,lockDir,expected:pin,crash:true}),{status:'admitted',opens:1})
+  assert.equal(readdirSync(lockDir).length,1)
+  assert.deepEqual(secondWriter({file,lockDir,expected:pin}),
+    {status:'denied',reason:'writer-already-active',opens:0})
+})
+
+test('a failed database close keeps the claim; missing lease directory does not open SQLite', t => {
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'whale-uncertain-writer-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const memoryDir=join(root,'fish')
+  const {file,adapter,getOpened,counts}=sqliteFixture(memoryDir,pin)
+  const lockDir=join(root,'leases')
+  const options={adapter,pin,lockDir,memoryDir}
+  assert.deepEqual(admitLeasedPinnedMemory(options),{status:'denied',reason:'writer-lease-unavailable'})
+  assert.deepEqual(counts(),[0,0])
+  mkdirSync(lockDir)
+  adapter.close=()=>{throw new Error('synthetic close error')}
+  const handle=admitLeasedPinnedMemory(options)
+  assert.equal(handle.status,'admitted')
+  try {
+    assert.throws(()=>handle.close(),/synthetic close error/)
+    assert.deepEqual(secondWriter({file,lockDir,expected:pin}),
+      {status:'denied',reason:'writer-already-active',opens:0})
+  } finally { getOpened().close() }
+})
+
+test('a lease alone cannot pass the real guard; rejection releases only after closing', t => {
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'whale-lease-not-attestation-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const memoryDir=join(root,'fish'), lockDir=join(root,'leases')
+  const {file,adapter,counts}=sqliteFixture(memoryDir,pin)
+  mkdirSync(lockDir)
+  const before=readFileSync(file)
+  adapter.isGuardHeld=()=>false
+  adapter.readMarkers=()=>assert.fail('must not read owner before the host guard is proven')
+  assert.deepEqual(admitLeasedPinnedMemory({adapter,pin,lockDir,memoryDir}),
+    {status:'denied',reason:'unverified-connection'})
+  assert.deepEqual(counts(),[1,1])
+  assert.deepEqual(readFileSync(file),before)
+  assert.deepEqual(readdirSync(lockDir),[])
 })
