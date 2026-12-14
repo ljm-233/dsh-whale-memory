@@ -73,13 +73,13 @@ const stamp = (p) => {
  * @param {string} [profileDir] profile 目录
  * @returns {{profile:string, ok:boolean, skipped:boolean, reason?:string, packages:Array}}
  */
-export function verifyInstall(profileDir = join(homedir(), '.dsh', 'profiles', 'web')) {
+export function verifyInstall(profileDir = join(homedir(), '.dsh', 'profiles', 'web'), {withCompanions = false} = {}) {
   const result = { profile: profileDir, ok: true, skipped: false, packages: [] }
   if (!existsSync(join(profileDir, 'package.json'))) {
     return { ...result, skipped: true, reason: `不是 profile 目录：${profileDir}` }
   }
 
-  for (const pkg of PACKAGES) {
+  for (const pkg of (withCompanions ? PACKAGES : PACKAGES.slice(0,1))) {
     const target = join(profileDir, 'node_modules', pkg.name)
     const entry = { name: pkg.name, ok: true, files: 0, diffs: [] }
     result.packages.push(entry)
@@ -129,7 +129,7 @@ export function verifyInstall(profileDir = join(homedir(), '.dsh', 'profiles', '
 function main(argv) {
   const at = argv.indexOf('--profile')
   const profile = at !== -1 ? argv[at + 1] : undefined
-  const report = verifyInstall(profile)
+  const report = verifyInstall(profile, {withCompanions:argv.includes('--with-companions')})
 
   if (argv.includes('--json')) {
     console.log(JSON.stringify(report, null, 2))

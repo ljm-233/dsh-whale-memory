@@ -185,7 +185,54 @@ test('dedicated custom databases work independently; neither copies nor shared f
   assert.equal(connect('a',copyDir).cfg.diaryStatus(), 'store-owner-unverified')
 })
 
-test('physical aliases cannot share a diary and a new hard link revokes active approval', {skip:process.platform === 'win32'}, t => {
+test('a directory alias shares the correct owner only, including an NTFS junction', async t => {
+  const { root, keep } = diaryFixture(t, '日记 隔离 #% ')
+  const dir = join(root,'自定义 库 #%')
+  const alias = join(root,'库链接 #')
+  const configFor = memoryPath => ({memoryPath,diary:{enabled:true,bindCustomStore:true},privateContextSessionIds:['approved']})
+  const profile = name => join(root,'配置信息',name)
+  const create = (name,memoryPath,id) => {
+    const config = configFor(memoryPath)
+    const cfg = createConfigView({config,profileDir:profile(name)})
+    const db = keep(openMemory({...cfg,config,space:cfg.activeSpace}))
+    cfg.initDiaryStore(db,id ?? loadInstanceId(cfg.identityDir))
+    return {cfg,db}
+  }
+  const a = create('a',dir)
+  const ownerId = loadInstanceId(a.cfg.identityDir)
+  assert.equal(a.cfg.diaryStatus(),'ready')
+  symlinkSync(dir,alias,process.platform==='win32' ? 'junction' : 'dir')
+  const same = create('a',alias,ownerId)
+  assert.equal(same.cfg.diaryApproval(),a.cfg.diaryApproval(),'the same owner may use a canonical directory alias')
+  mkdirSync(profile('other'),{recursive:true})
+  const other = create('other',alias,ownerId)
+  assert.equal(other.cfg.diaryStatus(),'store-owner-unverified')
+  assert.equal(other.cfg.diaryApproval(),'')
+  let requests = 0
+  const diary = createDiary({db:other.db,diaryApproval:other.cfg.diaryApproval,diarySessionIds:other.cfg.diarySessionIds,
+    bumpStat(){},clamp,async askModel(){requests++;return 'UNEXPECTED'}})
+  assert.equal((await diary.writeDiary('2026-03-12',{force:true})).reason,'not-authorized')
+  assert.equal(requests,0)
+  assert.equal(a.db.prepare('SELECT COUNT(*) AS n FROM scoped_diary').get().n,0)
+})
+
+test('a persisted hard link denies binding before diary data is used, even on Windows', t => {
+  const { root, keep } = diaryFixture(t, '日记 硬链接 #% ')
+  const config={memoryPath:join(root,'独立 记忆库'),diary:{enabled:true,bindCustomStore:true},privateContextSessionIds:['approved']}
+  const cfg=createConfigView({config,profileDir:join(root,'profile')})
+  openMemory({...cfg,config,space:cfg.activeSpace}).close()
+  const aliasDir=join(root,'别名')
+  mkdirSync(aliasDir)
+  linkSync(cfg.dbPath,join(aliasDir,'memory.db'))
+  // Open only the canonical name; never create a second SQLite WAL namespace.
+  const db=keep(new DatabaseSync(cfg.dbPath))
+  cfg.initDiaryStore(db,loadInstanceId(cfg.identityDir))
+  assert.equal(cfg.diaryStatus(),'store-identity-unverified')
+  assert.equal(cfg.diaryApproval(),'')
+  assert.equal(db.prepare("SELECT v FROM meta WHERE k='diaryStoreOwnerV1'").get(),undefined)
+})
+
+test('POSIX live hard link revokes an already bound diary handle', {skip:process.platform === 'win32'}, t => {
   const { root, keep } = diaryFixture(t, 'whale-diary-alias-')
   const configFor = dir => ({memoryPath:dir,diary:{enabled:true,bindCustomStore:true},privateContextSessionIds:['approved']})
   const make = (profile,dir) => {

@@ -141,8 +141,14 @@ const cfg = {
     sender_name TEXT, kind TEXT NOT NULL, score INTEGER, reasons TEXT, text TEXT,
     sent_at INTEGER NOT NULL, ingested_at INTEGER NOT NULL)`)
   const ins = db.prepare('INSERT INTO messages(platform_id,sender_id,sender_name,kind,text,sent_at,ingested_at) VALUES(?,?,?,?,?,?,?)')
-  const now = Date.now()
-  const old = now - 10 * 86_400_000
+  // Anchor samples at local noon; the old day's +2 minutes must not cross midnight.
+  // Today at noon remains within the sinceDays:1 relative window at any run time.
+  const today = new Date(Date.now())
+  today.setHours(12, 0, 0, 0)
+  const now = today.getTime()
+  const tenDaysAgo = new Date(now)
+  tenDaysAgo.setDate(tenDaysAgo.getDate() - 10)
+  const old = tenDaysAgo.getTime()
   ins.run('a', 'u1', 'ljm_QvQ', 'human', '第一次跑 pwd', old, now)
   ins.run('b', 'u2', '辛会', 'human', '怎么又不回答了', old + 60_000, now)
   ins.run('c', 'u3', 'Miyu', 'ai', '这是模型回的话', old + 120_000, now)
@@ -184,6 +190,7 @@ const cfg = {
   const stats = corpusStats(db)
   assert.equal(stats.total, 4)
   assert.equal(stats.byDay.length, 2, '两天的数据')
+  assert.deepEqual(stats.byDay.map(day => day.count).sort(), [1, 3])
   assert.equal(stats.bySender[0].name, 'ljm_QvQ', '说得最多的人排最前')
   assert.equal(stats.bySender[0].count, 2)
   console.log('OK searchMessages / corpusStats')
