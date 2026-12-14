@@ -41,6 +41,9 @@ const mock=createServer(async(req,res)=>{
 const listen=(srv)=>new Promise((ok,fail)=>{srv.once('error',fail);srv.listen(0,'127.0.0.1',ok)})
 const until=async(fn)=>{for(let i=0;i<80;i++){const r=await fn();if(r)return r;await sleep(200)}throw new Error('isolated readiness timeout')}
 let browser,page,child,shutdown
+const stopHost=async()=>{
+ if(child&&shutdown){child.kill('SIGTERM');const k=setTimeout(()=>child.kill('SIGKILL'),4000);await shutdown;clearTimeout(k)}
+}
 try{
  await listen(mock)
  const relay='http://127.0.0.1:'+mock.address().port
@@ -59,29 +62,32 @@ try{
   '- id: session-log-deepseek\n  config: {enabled: false}\n- id: compaction-basic\n  config: {retainTokens: 64}\n- id: dsh-whale-memory\n  config: '+JSON.stringify({...config,...extra})+'\n')
  patch({})
  const probe=createServer();await listen(probe);const port=probe.address().port;await new Promise(ok=>probe.close(ok))
- child=spawn(process.execPath,[bin,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd,stdio:['ignore','pipe','ignore']})
- shutdown=new Promise(ok=>{child.once('close',ok);child.once('error',ok)})
- let stdout=''
- child.stdout.setEncoding('utf8').on('data',x=>{stdout=(stdout+x).slice(-32000)})
- const url=await until(()=>stdout.match(/dsh web: (https?:\/\/\S+)/)?.[1])
- const origin='http://127.0.0.1:'+port
- assert.equal(new URL(url).origin,origin)
- browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
- page=await browser.newPage({viewport:{width:1200,height:920}})
- await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
- await page.goto(url,{waitUntil:'domcontentloaded'})
- const continueButton=page.locator('button:not([disabled])').filter({hasText:/^Continue$/}).first()
- await continueButton.waitFor({state:'visible',timeout:5000}).catch(()=>undefined)
- for(let i=0;i<4 && await continueButton.isVisible();i++){
-  await continueButton.click({timeout:1200}).catch(err=>{if(!/Timeout/.test(err.message))throw err})
-  await sleep(350)
+ const startHost=async(first=false)=>{
+  child=spawn(process.execPath,[bin,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd,stdio:['ignore','pipe','ignore']})
+  shutdown=new Promise(ok=>{child.once('close',ok);child.once('error',ok)})
+  let stdout=''
+  child.stdout.setEncoding('utf8').on('data',x=>{stdout=(stdout+x).slice(-32000)})
+  const url=await until(()=>stdout.match(/dsh web: (https?:\/\/\S+)/)?.[1])
+  const origin='http://127.0.0.1:'+port
+  assert.equal(new URL(url).origin,origin)
+  browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
+  page=await browser.newPage({viewport:{width:1200,height:920}})
+  await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
+  await page.goto(url,{waitUntil:'domcontentloaded'})
+  const continueButton=page.locator('button:not([disabled])').filter({hasText:/^Continue$/}).first()
+  await continueButton.waitFor({state:'visible',timeout:5000}).catch(()=>undefined)
+  for(let i=0;i<4 && await continueButton.isVisible();i++){
+   await continueButton.click({timeout:1200}).catch(err=>{if(!/Timeout/.test(err.message))throw err})
+   await sleep(350)
+  }
+  const workspace=page.getByRole('button',{name:'Choose workspace',exact:true}).first()
+  if(first&&await workspace.isVisible()){
+    await workspace.click()
+    await page.getByRole('button',{name:'Home',exact:true}).click({timeout:5000})
+    await page.getByRole('button',{name:'Open',exact:true}).click({timeout:6000})
+  }
  }
- const workspace=page.getByRole('button',{name:'Choose workspace',exact:true}).first()
- if(await workspace.isVisible()){
-   await workspace.click()
-   await page.getByRole('button',{name:'Home',exact:true}).click({timeout:5000})
-   await page.getByRole('button',{name:'Open',exact:true}).click({timeout:6000})
- }
+ await startHost(true)
  const status=()=>page.evaluate(async()=>{
    const r=await fetch('/dsh-whale-memory/status')
    return r.ok?(await r.json().catch(()=>null)):null
@@ -91,14 +97,14 @@ try{
  await editor.fill('WEB_RECALL_SETUP',{timeout:8000})
  await editor.press('Enter')
  await page.getByText('DSH_MOCK_OK',{exact:true}).first().waitFor({timeout:16000})
- const locator=()=> {
+ const locator=(setup='WEB_RECALL_SETUP')=> {
    const sr=join(dshHome,'sessions')
    if(!existsSync(sr))return
    const files=readdirSync(sr,{recursive:true,withFileTypes:true}).filter(x=>x.isFile()&&x.name==='session.v4.jsonl.zstd')
    for(const f of files){
       const rows=zstdDecompressSync(readFileSync(join(f.parentPath,f.name)),{maxOutputLength:4_000_000})
         .toString().trim().split('\n').map(JSON.parse)
-      if(rows.some(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data?.content?.some(x=>x.text==='WEB_RECALL_SETUP')))
+      if(rows.some(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data?.content?.some(x=>x.text===setup)))
         return {sid:rows[0].id,events:rows}
    }
  }
@@ -133,10 +139,11 @@ try{
  assert.ok(generation)
  assert.match(JSON.stringify(generation),/DIARY_AUTHORIZED_SOURCE/)
  assert.doesNotMatch(JSON.stringify(generation),/WEB_RECALL_SETUP/)
- const visible=await page.evaluate(async()=>{
+ const readDiary=()=>page.evaluate(async()=>{
    const res=await fetch('/dsh-whale-memory/diary')
    return res.ok ? await res.json() : {http:res.status}
  })
+ const visible=await readDiary()
  assert.ok(visible.items?.some(item=>item.text===marker),'owner positive control: a real diary was written and can be viewed')
  const approved=await say('ORDINARY_APPROVED_WEB_ROUND')
  assert.ok(!JSON.stringify(approved).includes(marker),'approved chat must not project diary text')
@@ -150,7 +157,28 @@ try{
  patch({privateContextSessionIds:[sid]})
  await statusReady(1)
  assert.ok(!JSON.stringify(await say('ORDINARY_REAPPROVED_WEB_ROUND')).includes(marker))
- console.log('WEB_DIARY_REVOCATION_OK: owner view works, diary not sent to ordinary chat before or after revocation, revoked generation blocked')
+ patch({space:'work',privateContextSessionIds:[sid]})
+ await until(async()=>(await status())?.diaryStatus==='wrong-space')
+ assert.equal((await readDiary()).http,403)
+ assert.equal((await diaryCall()).http,403)
+ assert.ok(!JSON.stringify(await say('ORDINARY_WORK_SPACE')).includes(marker))
+ patch({space:'default',privateContextSessionIds:[sid]})
+ await until(async()=>(await status())?.diaryStatus==='ready')
+ await browser.close()
+ await stopHost()
+ await startHost()
+ await statusReady(1)
+ const history=await readDiary()
+ assert.ok(history.items?.some(item=>item.day===day&&item.text===marker&&item.source==='scoped'))
+ const second='SECOND_SESSION_AFTER_RESTART'
+ const freshEditor=page.locator('[contenteditable=true],textarea').filter({visible:true}).last()
+ await freshEditor.fill(second,{timeout:8000})
+ await freshEditor.press('Enter')
+ await until(()=>locator(second)?.events.some(e=>e.type==='turn/end'))
+ assert.notEqual(locator(second).sid,sid,'fresh browser must exercise a separate session')
+ assert.ok(seen.some(w=>JSON.stringify(w.messages).includes(second)))
+ assert.ok(!JSON.stringify(seen).includes(marker),'diary text must never enter provider requests')
+ console.log('WEB_DIARY_REVOCATION_OK: owner history survives restart; work space denied; ordinary chats in both sessions free of diary text')
 
 }catch(e){
  const safe=String(e?.message??e).replace(/token=[^&\s]+/g,'token=[redacted]')
@@ -158,7 +186,7 @@ try{
  process.exitCode=1
 }finally{
  await browser?.close()
- if(child&&shutdown){child.kill('SIGTERM');const k=setTimeout(()=>child.kill('SIGKILL'),4000);await shutdown;clearTimeout(k)}
+ await stopHost()
  mock.closeAllConnections(); await new Promise(ok=>mock.close(ok))
  rmSync(root,{recursive:true,force:true})
 }
