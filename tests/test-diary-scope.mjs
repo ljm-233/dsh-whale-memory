@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, copyFileSync, linkSync, symlinkSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, linkSync, symlinkSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -163,8 +165,8 @@ test('pending diary entries remain cancelled across permission and space changes
   assert.equal((await generate()).reason, 'not-authorized')
 })
 
-test('host turn tags only new user messages from an approved session in the default space', async () => {
-  const { createWriter } = await import('../lib/writer.mjs')
+test('host turn intake tags only approved default-space messages and does not revive a cancelled grant', async () => {
+  const { createWriterFor } = await import('../lib/domain/writer-wire.mjs')
   const { createTurnRecorder } = await import('../lib/domain/turns.mjs')
   const root = mkdtempSync(join(tmpdir(), 'whale-diary-turn-'))
   const config = { diary: { enabled: true }, privateContextSessionIds: ['private-fixture'] }
@@ -172,11 +174,15 @@ test('host turn tags only new user messages from an approved session in the defa
   const db = openMemory({ ...cfg, config, space: cfg.activeSpace })
   cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
   try {
-    let revokeDuringEmbed = false
-    const writer = createWriter({db, space: cfg.activeSpace, embed: async () => {
-      if (revokeDuringEmbed) config.privateContextSessionIds = []
+    let onEmbed
+    const approve = ids => {
+      config.privateContextSessionIds = ids
+      cfg.diaryConfigUpdated([['privateContextSessionIds']])
+    }
+    const writer = createWriterFor({ db, config, cfg, embed: async () => {
+      await onEmbed?.()
       return []
-    }, authorizeDiarySource: ({ sid, approval }) => cfg.diarySessionIds().includes(sid) && cfg.diaryApproval() === approval, bumpStat() {}})
+    }, bumpStat() {} })
     const recorder = createTurnRecorder({db,writer,cfg,associate: async () => {}})
     const sample = async (id, text, requestContext) => {
       const session = {id, requestContext}
@@ -195,11 +201,49 @@ test('host turn tags only new user messages from an approved session in the defa
     config.diary.enabled = false
     await sample('private-fixture','DISABLED')
     config.diary.enabled = true
-    revokeDuringEmbed = true
+    onEmbed = () => approve([])
     await sample('private-fixture','REVOKED_BEFORE_WRITE')
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n,9)
-    assert.deepEqual(db.prepare('SELECT u FROM entries JOIN diary_entry_source ON id=entry_id ORDER BY id').all().map(row => row.u), ['APPROVED','PRIVATE'])
+    approve(['private-fixture'])
+    const paused = Promise.withResolvers()
+    const started = Promise.withResolvers()
+    onEmbed = () => { started.resolve(); return paused.promise }
+    const queued = sample('private-fixture','OLD_AUTHORIZATION_PENDING')
+    await started.promise
+    approve([])
+    approve(['private-fixture'])
+    paused.resolve()
+    await queued
+    onEmbed = undefined
+    await sample('private-fixture','NEW_AUTHORIZATION_ALLOWED', () => ({conversationKey:'c2c:fixture'}))
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n,11, 'ordinary history persists independently')
+    assert.deepEqual(db.prepare('SELECT u FROM entries JOIN diary_entry_source ON id=entry_id ORDER BY id').all().map(row => row.u),
+      ['APPROVED','PRIVATE','NEW_AUTHORIZATION_ALLOWED'])
   } finally { db.close(); rmSync(root,{recursive:true,force:true}) }
+})
+
+test('ordinary snapshot export preserves legacy behavior without sharing scoped diary text', t => {
+  const { root, keep } = diaryFixture(t, 'whale-diary-export-')
+  const memoryDir = join(root, 'store')
+  const dbPath = join(memoryDir, 'memory.db')
+  const db = keep(openMemory({ memoryDir, dbPath, config: {} }))
+  db.prepare('INSERT INTO diary(day,text,created_at) VALUES(?,?,?)')
+    .run('2026-03-11', 'LEGACY_DIARY_EXPORT_FIXTURE', 1)
+  db.prepare('INSERT INTO scoped_diary(space,day,text,created_at) VALUES(?,?,?,?)')
+    .run('default', '2026-03-12', 'SCOPED_DIARY_EXPORT_FIXTURE', 2)
+  db.close()
+  const out = join(root, 'fixture export')
+  const script = fileURLToPath(new URL('../scripts/export-memory.mjs', import.meta.url))
+  const result = JSON.parse(execFileSync(process.execPath, [script, '--db', dbPath, '--out', out], {encoding:'utf8'}))
+  assert.equal(result.ok, true)
+  assert.equal(result.counts.diary, 1)
+  const md = readFileSync(join(out, 'memory.md'), 'utf8')
+  const json = readFileSync(join(out, 'memory.json'), 'utf8')
+  for (const body of [md,json]) {
+    assert.match(body, /LEGACY_DIARY_EXPORT_FIXTURE/)
+    assert.doesNotMatch(body, /SCOPED_DIARY_EXPORT_FIXTURE/)
+  }
+  const readback = keep(new DatabaseSync(dbPath, {readOnly: true}))
+  assert.equal(readback.prepare('SELECT text FROM scoped_diary WHERE space=?').get('default').text, 'SCOPED_DIARY_EXPORT_FIXTURE')
 })
 
 test('dedicated custom databases work independently; neither copies nor shared files inherit approval', async t => {
