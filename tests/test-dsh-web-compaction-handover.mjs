@@ -213,9 +213,30 @@ try{
      await editor.fill('那接下来呢？');await editor.press('Enter')
      await until(()=>counts().filter(e=>e.type==='turn/end').length>endCount)
      assert.equal(seen.length,before,'ambiguous text reached the model')
+     if(block===1) {
+       const guide=join(catalogRoot,'INDEX.md'), handover=join(catalogRoot,'db','HANDOVER.md')
+       const guideBytes=readFileSync(guide), handoverBytes=readFileSync(handover)
+       rmSync(handover)
+       await hint.getByRole('button',{name:'查看交接'}).click()
+       await hint.getByRole('button',{name:'打开失败，再试一次'}).waitFor({timeout:5000})
+       await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
+       await receiptPane.getByText(realpathSync.native(guide),{exact:true}).waitFor({timeout:5000})
+       assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER\.md|default-workspace/)
+       assert.equal(seen.length,before)
+       rmSync(guide)
+       const beforeRetry=counts().filter(e=>e.type==='command/done').length
+       await hint.getByRole('button',{name:'打开失败，再试一次'}).click()
+       const retried=await until(()=>{const e=counts().filter(x=>x.type==='command/done');return e.length>beforeRetry?e.at(-1):null})
+       assert.equal(retried.data.kind,'error')
+       await receiptPane.waitFor({state:'hidden',timeout:5000})
+       assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
+       writeFileSync(guide,guideBytes)
+       writeFileSync(handover,handoverBytes)
+       console.log('WEB_PARTIAL_RECEIPT_OK: failed handover can diagnose its actual reads, zero-read retry clears the receipt')
+     }
      const eventsBefore=counts().at(-1).seq
      const doneCount=counts().filter(e=>e.type==='command/done').length
-     await hint.getByRole('button',{name:'查看交接'}).click()
+     await hint.getByRole('button',{name:block===1?'打开失败，再试一次':'查看交接'}).click()
      const shown=await until(()=>{const e=counts().filter(x=>x.type==='command/done');return e.length>doneCount?e.at(-1):null})
      await hint.waitFor({state:'hidden',timeout:6500})
      assert.deepEqual(await reminderStatus(sid),{seq:null})

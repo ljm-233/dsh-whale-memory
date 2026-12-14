@@ -3042,7 +3042,9 @@ window.__ModuleLoader__.load({
         const [busy, setBusy] = React.useState(false)
         const [failedSeq, setFailedSeq] = React.useState(null)
         const acknowledged = React.useRef(null)
-        const [receiptSeq, setReceiptSeq] = React.useState(null)
+        const [receiptStatus, setReceiptStatus] = React.useState(null)
+        const receiptSeq = receiptStatus?.seq ?? null
+        const receiptRevision = receiptStatus?.revision ?? null
         const [receipt, setReceipt] = React.useState(null)
         const receiptRequest = React.useRef(null)
         React.useEffect(() => () => receiptRequest.current?.abort(), [sessionId])
@@ -3060,7 +3062,7 @@ window.__ModuleLoader__.load({
               cache: 'no-store', signal: request.signal,
             })
             const wire = response.ok ? (await response.json()).receipt : null
-            if (!request.signal.aborted) setReceipt(wire?.compactionSeq === receiptSeq && Array.isArray(wire.files)
+            if (!request.signal.aborted) setReceipt(wire?.compactionSeq === receiptSeq && wire?.revision === receiptRevision && Array.isArray(wire.files)
               ? { files: wire.files } : {})
           } catch { if (!request.signal.aborted) setReceipt({}) }
         }
@@ -3087,34 +3089,38 @@ window.__ModuleLoader__.load({
               })
               const status = response.ok ? await response.json() : null
               if (request.signal.aborted) return
-              if (receiptSeq !== null && status?.receiptSeq !== receiptSeq) {
-                closeReceipt(); setReceiptSeq(null)
+              const hasReceipt = Number.isSafeInteger(status?.receiptSeq) && status.receiptSeq >= 0
+                && Number.isSafeInteger(status?.receiptRevision) && status.receiptRevision > 0
+              const nextReceiptSeq = hasReceipt ? status.receiptSeq : null
+              const nextReceiptRevision = hasReceipt ? status.receiptRevision : null
+              if (nextReceiptSeq !== receiptSeq || nextReceiptRevision !== receiptRevision) {
+                closeReceipt()
+                setReceiptStatus(hasReceipt ? { seq: nextReceiptSeq, revision: nextReceiptRevision } : null)
               }
               const seq = status?.seq
               setCandidate(Number.isSafeInteger(seq) && seq >= 0 ? { sessionId, seq } : null)
             } catch {
               if (request.signal.aborted) return
-              closeReceipt(); setReceiptSeq(null); setCandidate(null)
+              closeReceipt(); setReceiptStatus(null); setCandidate(null)
             }
             if (!request.signal.aborted) timer = setTimeout(refresh, 1600)
           }
           refresh()
           return () => { request.abort(); clearTimeout(timer) }
-        }, [sessionId, execute, receiptSeq])
+        }, [sessionId, execute, receiptSeq, receiptRevision])
         if (!candidate || candidate.sessionId !== sessionId || acknowledged.current === candidate.seq) return receiptView
-        return h('aside', { 'aria-label': '压缩交接提醒', style: { margin: '4px auto', fontSize: '13px' } },
+        return h(React.Fragment, null, receiptView, h('aside', { 'aria-label': '压缩交接提醒', style: { margin: '4px auto', fontSize: '13px' } },
           h('span', null, '压缩完成。继续工作前，先看 INDEX 和交接。 '),
           h('button', { type: 'button', disabled: busy, onClick: async () => {
-            setBusy(true); setFailedSeq(null); closeReceipt(); setReceiptSeq(null)
+            setBusy(true); setFailedSeq(null); closeReceipt()
             try {
               const result = await execute('/whale-handover')
               if (result?.ok !== true || result.value?.result?.kind !== 'success') { setFailedSeq(candidate.seq); return }
-              setReceiptSeq(candidate.seq)
               acknowledged.current = candidate.seq
               setCandidate(null)
             } catch { setFailedSeq(candidate.seq) }
             finally { setBusy(false) }
-          } }, failedSeq === candidate.seq ? '打开失败，再试一次' : '查看交接'))
+          } }, failedSeq === candidate.seq ? '打开失败，再试一次' : '查看交接')))
       }
       if (typeof ctx.inject === 'function') ctx.inject(['remote.commands'], remoteCtx => slots.inject('conversation.input.dock', () => slots.register({
         name: 'conversation.input.dock', id: NS + '-handover-reminder', order: 30,

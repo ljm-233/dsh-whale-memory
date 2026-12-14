@@ -130,7 +130,7 @@ test('receipt records the actual bounded read, not same-name copies or a recreat
  const result=await run(command,session)
  assert.doesNotMatch(result.text,/PROFILE_COPY_NOT_READ/)
  assert.ok(!result.text.includes(workspaceRoot))
- assert.deepEqual(handover.readReceipt(session,5),{compactionSeq:5,files:[{
+ assert.deepEqual(handover.readReceipt(session,5),{compactionSeq:5,revision:1,files:[{
   slot:1,path:'guide.md',resolvedPath:realpathSync.native(join(workspaceRoot,'guide.md')),scope:'prefix',bytes:200,status:'read',
  }]})
  rmSync(join(workspaceRoot,'guide.md'))
@@ -143,7 +143,7 @@ test('receipt records the actual bounded read, not same-name copies or a recreat
 
 function receiptReader(handover,session) {
  const status=createCompactionReminder({enabled:()=>true,sessionIds:()=>[id],getSession:()=>session})
- return ()=>status(id,undefined,(current,event)=>handover.readReceipt(current,event.seq))
+ return signal=>status(id,signal,(current,event)=>handover.readReceipt(current,event.seq))
 }
 
 test('receipt follows the last verified compaction, never an older read',async t=>{
@@ -161,7 +161,7 @@ test('receipt follows the last verified compaction, never an older read',async t
 })
 
 test('an in-flight receipt cannot outlive revocation or a changed session revision',async t=>{
- for(const kind of ['revoke','change']){
+ for(const kind of ['abort','revoke','change']){
   const {create,user,run,restrict}=fixture(t)
   const handover=create(), command=handover.register({register:def=>def})
   const events=transaction(3,'first'), session=user(events,{header:{}})
@@ -169,8 +169,10 @@ test('an in-flight receipt cannot outlive revocation or a changed session revisi
   const read=receiptReader(handover,session)
   let release
   session.readEvents=()=>new Promise(resolve=>{release=resolve})
-  const pending=read()
-  if(kind==='revoke')restrict()
+  const abort = new AbortController()
+  const pending=read(abort.signal)
+  if(kind==='abort')abort.abort()
+  else if(kind==='revoke')restrict()
   else session.seq++
   release(events)
   assert.equal(await pending,null)
@@ -187,5 +189,23 @@ test('a fresh grant cannot resurrect paths even when nobody polled while revoked
  restrict();restore()
  assert.equal(await read(),null)
  assert.match((await run(command,session)).text,/本轮已查看/)
+ assert.equal(await read(),null)
+})
+
+test('partial receipt is available after a read failure and a subsequent zero-read retry clears it',async t=>{
+ const {workspaceRoot,create,user,run}=fixture(t,{section:'当前状态'})
+ const handover=create(), command=handover.register({register:def=>def})
+ const session=user(transaction(3,'first'),{header:{}})
+ const read=receiptReader(handover,session)
+ assert.equal((await run(command,session)).kind,'error')
+ const first=await read()
+ assert.equal(first.revision,1)
+ assert.deepEqual(first.files.map(file=>file.path),['guide.md'])
+ assert.equal((await run(command,session)).kind,'error')
+ const second=await read()
+ assert.equal(second.compactionSeq,first.compactionSeq)
+ assert.notEqual(second.revision,first.revision)
+ rmSync(join(workspaceRoot,'guide.md'))
+ assert.equal((await run(command,session)).kind,'error')
  assert.equal(await read(),null)
 })
