@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createCompactionHandover, HANDOVER_COMMAND } from '../lib/surface/compaction-handover-command.mjs'
@@ -27,7 +27,7 @@ function fixture(t,{section}={}) {
  const register=()=>create().register({register:command=>command})
  const user=(events,overrides={})=>({id,seq:events.at(-1)?.seq??0,readEvents:(start,end)=>events.filter(x=>x.seq>start&&x.seq<=end),...overrides})
  const run=(def,session,extra={})=>def.handler({agent:{session},rawInput:'',attachments:[],...extra})
- return {workspaceRoot,register,user,run,restrict:()=>{allowed=[]}}
+ return {workspaceRoot,create,register,user,run,restrict:()=>{allowed=[]}}
 }
 
 test('ambiguous continuation is separate from a new, concrete request',()=>{
@@ -118,4 +118,26 @@ test('Web reminder is suppressed for abort, session replacement or revocation du
   release(transaction(3,'first'))
   assert.equal(await result,null)
  }
+})
+
+test('receipt records the actual bounded read, not same-name copies or a recreated session', async t => {
+ const {workspaceRoot,create,user,run,restrict}=fixture(t)
+ const profile=join(workspaceRoot,'profile')
+ mkdirSync(profile)
+ writeFileSync(join(profile,'guide.md'),'PROFILE_COPY_NOT_READ')
+ const handover=create(), command=handover.register({register:def=>def})
+ const session=user(transaction(3,'first'))
+ assert.equal(handover.readReceipt(session),null)
+ const result=await run(command,session)
+ assert.doesNotMatch(result.text,/PROFILE_COPY_NOT_READ/)
+ assert.ok(!result.text.includes(workspaceRoot))
+ assert.deepEqual(handover.readReceipt(session),{compactionSeq:5,files:[{
+  slot:1,path:'guide.md',resolvedPath:realpathSync.native(join(workspaceRoot,'guide.md')),scope:'prefix',bytes:200,status:'read',
+ }]})
+ rmSync(join(workspaceRoot,'guide.md'))
+ assert.match((await run(command,session)).text,/本轮已查看/)
+ assert.equal(handover.readReceipt(session).files[0].bytes,200)
+ assert.equal(handover.readReceipt({...session}),null)
+ restrict()
+ assert.equal(handover.readReceipt(session),null)
 })

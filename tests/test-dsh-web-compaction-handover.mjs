@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFile,spawn} from 'node:child_process'
 import {createServer} from 'node:http'
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
@@ -18,6 +18,8 @@ const repo=fileURLToPath(new URL('../',import.meta.url))
 const root=mkdtempSync(join(tmpdir(),'whale-web-recall-'))
 const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','default-workspace'), dshHome=join(root,'dsh')
 mkdirSync(cwd,{recursive:true})
+const catalogRoot=join(home,'已登记的工作资料 #100%')
+mkdirSync(join(catalogRoot,'db'),{recursive:true})
 const seen=[]
 const mock=createServer(async(req,res)=>{
   if(req.url==='/health'){res.writeHead(200).end(); return}
@@ -50,10 +52,11 @@ try{
  const profile=join(dshHome,'profiles','web')
  await run([bin,'--profile','web','--dump-config'])
  await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
- writeFileSync(join(cwd,'INDEX.md'),'# 开机\nINDEX_NAV_CHECK_ONLY\n')
+ writeFileSync(join(catalogRoot,'INDEX.md'),'# 开机\nINDEX_NAV_CHECK_ONLY\n')
+ writeFileSync(join(cwd,'INDEX.md'),'WORKSPACE_COPY_DO_NOT_READ\n')
  mkdirSync(join(cwd,'db'));writeFileSync(join(cwd,'db','HANDOVER.md'),'HANDOVER_NAV_CHECK_ONLY\n')
  const config={memoryCardEnabled:false,moodEnabled:false,moodChatLine:false,privateContextSessionIds:[],
-  compactionHandoverEnabled:true,compactionHandoverSessionIds:[],compactionHandoverRoot:cwd,
+  compactionHandoverEnabled:true,compactionHandoverSessionIds:[],compactionHandoverRoot:catalogRoot,
   compactionHandoverCatalog:[{role:'guide',path:'INDEX.md'},{role:'handover',path:'db/HANDOVER.md',section:'当前状态'}],
   archive:{enabled:false,notify:false},night:{enabled:false},diary:{enabled:false},backup:{enabled:false}}
  const patch=extra=>writeFileSync(join(profile,'cordis.patch.yml'),
@@ -105,6 +108,8 @@ try{
  }
  const {sid}=await until(locator)
  const hint=page.getByRole('complementary',{name:'压缩交接提醒'})
+ const receiptPane=page.getByRole('complementary',{name:'工作文件读取诊断'})
+ const receiptPath='/dsh-whale-memory/work-file-receipt?session='
  const reminderStatus=session=>page.evaluate(async id=>{
   const r=await fetch('/dsh-whale-memory/handover-reminder?session='+encodeURIComponent(id))
   return r.ok?await r.json():{http:r.status}
@@ -173,7 +178,7 @@ try{
      await hint.getByRole('button',{name:'查看交接'}).waitFor({timeout:8500})
      assert.equal(seen.length,callsAfterCompact)
    }
-   writeFileSync(join(cwd,'db','HANDOVER.md'),[
+   writeFileSync(join(catalogRoot,'db','HANDOVER.md'),[
      '# 旧介绍','OLD_HEADER_DO_NOT_DISPLAY',('旧导言。'.repeat(550)),
      '## 当前状态','- 当前任务：HANDOVER_TASK_'+block,'- 停在哪：HANDOVER_STOP_'+block,'- 下一步：HANDOVER_NEXT_'+block,
      '## 历史','OLD_HISTORY_DO_NOT_DISPLAY',
@@ -198,8 +203,15 @@ try{
      assert.equal(shown.data.sourceEventSeq,c.endSeq)
      assert.match(shown.data.text,/INDEX_NAV_CHECK_ONLY/)
      for(const field of ['TASK','STOP','NEXT'])assert.match(shown.data.text,new RegExp('HANDOVER_'+field+'_'+block))
-     assert.doesNotMatch(shown.data.text,/OLD_HEADER|OLD_HISTORY/)
+     assert.doesNotMatch(shown.data.text,/OLD_HEADER|OLD_HISTORY|WORKSPACE_COPY_DO_NOT_READ/)
      await page.getByText('压缩交接 #'+c.endSeq+'（只读）',{exact:false}).first().waitFor({timeout:5000})
+     assert.equal((await fetch(origin+receiptPath+sid)).status,401)
+     assert.doesNotMatch(shown.data.text,new RegExp('default-workspace'))
+     await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
+     await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
+     await receiptPane.getByText(realpathSync.native(join(catalogRoot,'db','HANDOVER.md')),{exact:true}).waitFor({timeout:5000})
+     assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER_TASK|INDEX_NAV_CHECK_ONLY|default-workspace/)
+     await receiptPane.getByRole('button',{name:'关闭读取诊断'}).click()
      const repeat=await slash('/whale-handover')
      assert.match(repeat.data.text,/本轮已查看/)
      assert.doesNotMatch(repeat.data.text,/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:NAV_CHECK_ONLY|TASK|STOP|NEXT)/)
@@ -211,7 +223,7 @@ try{
  const resumed=await say('继续盘点这个仓库')
  assert.doesNotMatch(JSON.stringify(resumed),/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:NAV_CHECK_ONLY|TASK|STOP|NEXT)/)
  assert.equal(traces.length,2)
- console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
+ console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,configuredRootBeatsWorkspaceCopy:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
 
 }catch(e){
  const safe=String(e?.message??e).replace(/token=[^&\s]+/g,'token=[redacted]')
