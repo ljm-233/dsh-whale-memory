@@ -1,4 +1,4 @@
-/** RC1 Web: two real compactions, native read-only handover, loopback model. */
+/** Pinned DSH RC Web: two real compactions, native read-only handover, loopback model. */
 import assert from 'node:assert/strict'
 import {execFile,spawn} from 'node:child_process'
 import {createServer} from 'node:http'
@@ -53,7 +53,7 @@ try{
   DEEPSEEK_BASE_URL:relay+'/v1',DEEPSEEK_API_KEY:'not-a-credential',EMBED_URL:relay}
  const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,timeout:35000,maxBuffer:2_000_000})
  const version=(await run([bin,'--version'])).stdout.trim()
- assert.match(version,/0\.3\.0-rc\.1/)
+ assert.equal(version,process.env.WHALE_EXPECTED_DSH_VERSION ?? '0.3.0-rc.1','wrong DSH binary for this lane')
  const profile=join(dshHome,'profiles','web')
  await run([bin,'--profile','web','--dump-config'])
  await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
@@ -129,6 +129,9 @@ try{
  const hint=page.getByRole('complementary',{name:'压缩交接提醒'})
  const receiptPane=page.getByRole('complementary',{name:'工作文件读取诊断'})
  const receiptPath='/dsh-whale-memory/work-file-receipt?session='
+ const receiptOf=session=>page.evaluate(async url=>(await fetch(url)).json(),receiptPath+session)
+ const registeredRoot=JSON.stringify(realpathSync.native(catalogRoot)).slice(1,-1)
+ const assertNoReceiptPath=(value,explanation)=>assert.ok(!JSON.stringify(value).includes(registeredRoot),explanation)
  const reminderStatus=session=>page.evaluate(async id=>{
   const r=await fetch('/dsh-whale-memory/handover-reminder?session='+encodeURIComponent(id))
   return r.ok?await r.json():{http:r.status}
@@ -254,7 +257,15 @@ try{
      assert.deepEqual(diagnosticHeaders,{status:200,cache:'no-store'})
      assert.notEqual(sid,'session-f0')
      assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+'session-f0'),{receipt:null})
-     assert.doesNotMatch(shown.data.text,new RegExp('default-workspace'))
+     assertNoReceiptPath(shown,'the stored command event must not carry the absolute receipt path')
+     const registeredGuide=join(catalogRoot,'INDEX.md')
+     const originalGuide=readFileSync(registeredGuide)
+     const snapshot=await receiptOf(sid)
+     assert.deepEqual(snapshot.receipt.files.map(({path,scope,bytes})=>[path,scope,bytes]),[
+       ['INDEX.md','prefix',originalGuide.length],
+       ['db/HANDOVER.md','section-snapshot',readFileSync(join(catalogRoot,'db','HANDOVER.md')).length],
+     ])
+     if(block===1) writeFileSync(registeredGuide,'CHANGED_AFTER_READ_'.repeat(110))
      await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
      await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
      await receiptPane.getByText(realpathSync.native(join(catalogRoot,'db','HANDOVER.md')),{exact:true}).waitFor({timeout:5000})
@@ -263,6 +274,8 @@ try{
        await receiptPane.getByRole('button',{name:'关闭读取诊断'}).click()
        await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
        await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
+       assert.deepEqual(await receiptOf(sid),snapshot,'re-opening diagnostics must not read the changed file')
+       writeFileSync(registeredGuide,originalGuide)
      }else{
        patch({compactionHandoverSessionIds:[]})
        await receiptPane.waitFor({state:'hidden',timeout:8500})
@@ -298,6 +311,8 @@ try{
  assert.doesNotMatch(await page.locator('body').innerText(),/‹分条›/)
  assert.equal(seen.length,requestsBeforeInline+1,'showing the bubbles must not invoke the model again')
  console.log('WEB_INLINE_CODE_SPLIT_OK: three visible bubbles, two native code elements, no raw delimiters')
+ assertNoReceiptPath(seen,'absolute receipt paths must not reach any provider request')
+ console.log('WEB_RECEIPT_PROVENANCE_OK: original recorded bytes unchanged after file edit, no absolute registered path in command events or provider payloads')
 
  console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,configuredRootBeatsWorkspaceCopy:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
 
