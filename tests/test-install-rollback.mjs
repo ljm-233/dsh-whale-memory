@@ -26,7 +26,7 @@ try {
   const install = (...options) => run([...options, installer, '--profile', profile])
   mkdirSync(join(profile, '记忆'), { recursive: true })
   writeFileSync(manifest, JSON.stringify({ dsh: { profile: { bundles: ['dsh-whale-memory'] } } }) + '\n')
-  const baseline = install()
+  const baseline = run([installer,'--profile',profile,'--with-companions'])
   assert.equal(baseline.status, 0, baseline.stderr)
   // The initial install is the known-good fixture, not an actual production profile.
   for (const name of names) writeFileSync(join(installed(name), 'known-good.txt'), name)
@@ -73,6 +73,7 @@ try {
   const retry = install()
   assert.equal(retry.status, 0, retry.stderr)
   assert.ok(!existsSync(join(installed(names[0]), 'known-good.txt')))
+  for (const name of names.slice(1)) assert.equal(readFileSync(join(installed(name), 'known-good.txt'), 'utf8'),name)
   assert.deepEqual(readFileSync(memory), priorMemory)
   console.log('INSTALL_ROLLBACK_OK: manifest, installed bundle, SQLite and retry')
 } finally {
