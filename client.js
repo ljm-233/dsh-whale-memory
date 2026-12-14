@@ -3057,6 +3057,41 @@ window.__ModuleLoader__.load({
         const [busy, setBusy] = React.useState(false)
         const [failedSeq, setFailedSeq] = React.useState(null)
         const acknowledged = React.useRef(null)
+        const [receiptStatus, setReceiptStatus] = React.useState(null)
+        const receiptSeq = receiptStatus?.seq ?? null
+        const receiptRevision = receiptStatus?.revision ?? null
+        const [receipt, setReceipt] = React.useState(null)
+        const receiptRequest = React.useRef(null)
+        React.useEffect(() => () => receiptRequest.current?.abort(), [sessionId])
+        const closeReceipt = () => {
+          receiptRequest.current?.abort()
+          setReceipt(null)
+        }
+        const openReceipt = async () => {
+          closeReceipt()
+          const request = new AbortController()
+          receiptRequest.current = request
+          setReceipt({ loading: true })
+          try {
+            const response = await fetch('/dsh-whale-memory/work-file-receipt?session=' + encodeURIComponent(sessionId), {
+              cache: 'no-store', signal: request.signal,
+            })
+            const wire = response.ok ? (await response.json()).receipt : null
+            if (!request.signal.aborted) setReceipt(wire?.compactionSeq === receiptSeq && wire?.revision === receiptRevision && Array.isArray(wire.files)
+              ? { files: wire.files } : {})
+          } catch { if (!request.signal.aborted) setReceipt({}) }
+        }
+        const receiptView = receiptSeq === null ? null : h('aside', { 'aria-label': '工作文件读取诊断', style: { fontSize: '13px' } },
+          h('button', { type: 'button', onClick: receipt ? closeReceipt : openReceipt }, receipt ? '关闭读取诊断' : '查看实际读取路径'),
+          !receipt ? null : receipt.loading ? h('p', null, '正在查看…') : !receipt.files?.length
+            ? h('p', null, '没有本次交接可核对的文件读取。不会按同名文件替代。')
+            : h('div', null,
+              h('p', null, '压缩交接 #' + receiptSeq + '：仅列出插件实际读取的文件，不代表模型读完了。'),
+              h('ul', null, ...receipt.files.map(file => h('li', { key: file.slot },
+                h('code', { style: { overflowWrap: 'anywhere' } }, file.resolvedPath),
+                '；' + (file.scope === 'prefix' ? '文件开头' : '进度段快照') + '，' + file.bytes + ' 字节',
+                ['read', 'progress', 'empty'].includes(file.status) ? '' : '（未采用）')))),
+        )
         React.useEffect(() => {
           if (typeof sessionId !== 'string' || !execute) return
           const request = new AbortController()
@@ -3065,20 +3100,34 @@ window.__ModuleLoader__.load({
             try {
               const response = await fetch('/dsh-whale-memory/handover-reminder?session=' + encodeURIComponent(sessionId), {
                 cache: 'no-store', signal: request.signal,
+                headers: { 'x-whale-receipt-check': '1' },
               })
-              const seq = response.ok ? (await response.json()).seq : null
-              if (!request.signal.aborted) setCandidate(Number.isSafeInteger(seq) && seq >= 0 ? { sessionId, seq } : null)
-            } catch { if (!request.signal.aborted) setCandidate(null) }
+              const status = response.ok ? await response.json() : null
+              if (request.signal.aborted) return
+              const hasReceipt = Number.isSafeInteger(status?.receiptSeq) && status.receiptSeq >= 0
+                && Number.isSafeInteger(status?.receiptRevision) && status.receiptRevision > 0
+              const nextReceiptSeq = hasReceipt ? status.receiptSeq : null
+              const nextReceiptRevision = hasReceipt ? status.receiptRevision : null
+              if (nextReceiptSeq !== receiptSeq || nextReceiptRevision !== receiptRevision) {
+                closeReceipt()
+                setReceiptStatus(hasReceipt ? { seq: nextReceiptSeq, revision: nextReceiptRevision } : null)
+              }
+              const seq = status?.seq
+              setCandidate(Number.isSafeInteger(seq) && seq >= 0 ? { sessionId, seq } : null)
+            } catch {
+              if (request.signal.aborted) return
+              closeReceipt(); setReceiptStatus(null); setCandidate(null)
+            }
             if (!request.signal.aborted) timer = setTimeout(refresh, 1600)
           }
           refresh()
           return () => { request.abort(); clearTimeout(timer) }
-        }, [sessionId, execute])
-        if (!candidate || candidate.sessionId !== sessionId || acknowledged.current === candidate.seq) return null
-        return h('aside', { 'aria-label': '压缩交接提醒', style: { margin: '4px auto', fontSize: '13px' } },
+        }, [sessionId, execute, receiptSeq, receiptRevision])
+        if (!candidate || candidate.sessionId !== sessionId || acknowledged.current === candidate.seq) return receiptView
+        return h(React.Fragment, null, receiptView, h('aside', { 'aria-label': '压缩交接提醒', style: { margin: '4px auto', fontSize: '13px' } },
           h('span', null, '压缩完成。继续工作前，先看 INDEX 和交接。 '),
           h('button', { type: 'button', disabled: busy, onClick: async () => {
-            setBusy(true); setFailedSeq(null)
+            setBusy(true); setFailedSeq(null); closeReceipt()
             try {
               const result = await execute('/whale-handover')
               if (result?.ok !== true || result.value?.result?.kind !== 'success') { setFailedSeq(candidate.seq); return }
@@ -3086,7 +3135,7 @@ window.__ModuleLoader__.load({
               setCandidate(null)
             } catch { setFailedSeq(candidate.seq) }
             finally { setBusy(false) }
-          } }, failedSeq === candidate.seq ? '打开失败，再试一次' : '查看交接'))
+          } }, failedSeq === candidate.seq ? '打开失败，再试一次' : '查看交接')))
       }
       if (typeof ctx.inject === 'function') ctx.inject(['remote.commands'], remoteCtx => slots.inject('conversation.input.dock', () => slots.register({
         name: 'conversation.input.dock', id: NS + '-handover-reminder', order: 30,

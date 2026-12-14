@@ -63,3 +63,36 @@ test('scoped edits can only change records in their own space', () => {
     assert.equal(db.prepare('SELECT u FROM entries WHERE id=?').get(other).u, 'synthetic other')
   } finally { db.close() }
 })
+
+test('file-read receipt needs an owner GET and never enters a shared route', async () => {
+  const { registerRoutes } = await import('../lib/surface/routes.mjs')
+  let route, reads = 0
+  registerRoutes({ inject(_deps, cb) {
+    cb({ effect: install => install(), webServer: { register(spec) {
+      if (spec.path === '/dsh-whale-memory/work-file-receipt') route = spec
+    } } })
+  } }, {
+    readWorkFileReceipt(id) {
+      reads++
+      return id === 'session-a' ? { compactionSeq: 8, files: [] } : null
+    },
+  })
+  assert.equal(route.auth, 'required')
+  const call = async (method, peer, id = 'session-a') => {
+    const result = {}
+    await route.handler({ method, url: route.path + '?session=' + id }, {
+      writeHead(code, headers) { Object.assign(result,{ code, headers }); return this },
+      end(body) { result.body = body && JSON.parse(body) },
+    }, peer)
+    return result
+  }
+  assert.equal((await call('GET', { principal: { kind: 'guest' } })).code, 403)
+  assert.equal((await call('GET', { ...owner, signal: AbortSignal.abort() })).code, 403)
+  assert.equal((await call('POST', owner)).code, 405)
+  assert.equal(reads, 0)
+  assert.deepEqual((await call('GET', owner, 'session-b')).body, { receipt: null })
+  const ok = await call('GET', owner)
+  assert.deepEqual(ok.body, { receipt: { compactionSeq: 8, files: [] } })
+  assert.equal(ok.headers['cache-control'], 'no-store')
+  assert.equal(reads, 2)
+})

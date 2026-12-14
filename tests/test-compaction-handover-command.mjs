@@ -1,6 +1,7 @@
+import { createCompactionReminder } from '../lib/surface/compaction-reminder.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createCompactionHandover, HANDOVER_COMMAND } from '../lib/surface/compaction-handover-command.mjs'
@@ -16,18 +17,18 @@ const transaction=(seq,compactionId)=>[
 const result=(seq,sourceEventSeq)=>row(seq,'command/done',{commandId:'receipt',kind:'success',sourceEventSeq})
 const invocation=(seq,name=HANDOVER_COMMAND)=>row(seq,'command/run',{commandId:'receipt',name,source:{kind:'user'}})
 const message=text=>({content:[{type:'text',text}]})
-function fixture(t,{section}={}) {
+function fixture(t,{section,additionalIds=[]}={}) {
  const workspaceRoot=mkdtempSync(join(tmpdir(),'whale-native-unit-'))
  t.after(()=>rmSync(workspaceRoot,{recursive:true,force:true}))
  writeFileSync(join(workspaceRoot,'guide.md'),'A'.repeat(200))
  writeFileSync(join(workspaceRoot,'private.md'),'PRIVATE_DIARY')
  const catalog=[{role:'guide',path:'guide.md'},{role:'handover',path:'missing.md',section},{role:'voice',path:'private.md'}]
- let allowed=[id]
+ let allowed=[id,...additionalIds]
  const create=()=>createCompactionHandover({enabled:true,sessionIds:()=>allowed,workspaceRoot,catalog})
  const register=()=>create().register({register:command=>command})
  const user=(events,overrides={})=>({id,seq:events.at(-1)?.seq??0,readEvents:(start,end)=>events.filter(x=>x.seq>start&&x.seq<=end),...overrides})
  const run=(def,session,extra={})=>def.handler({agent:{session},rawInput:'',attachments:[],...extra})
- return {workspaceRoot,register,user,run,restrict:()=>{allowed=[]}}
+ return {workspaceRoot,create,register,user,run,restrict:()=>{allowed=[]},restore:()=>{allowed=[id,...additionalIds]}}
 }
 
 test('ambiguous continuation is separate from a new, concrete request',()=>{
@@ -82,7 +83,6 @@ test('invalid registered progress is not consumed and can be corrected in the sa
 })
 
 test('Web reminder is a sequence only, once available until the verified receipt',async t=>{
- const {createCompactionReminder}=await import('../lib/surface/compaction-reminder.mjs')
  const events=transaction(3,'first')
  let enabled=true, allowed=[id], reads=0
  let session={id,header:{isSeeded:false},seq:6,readEvents:(start,end)=>{
@@ -105,7 +105,6 @@ test('Web reminder is a sequence only, once available until the verified receipt
 })
 
 test('Web reminder is suppressed for abort, session replacement or revocation during read',async()=>{
- const {createCompactionReminder}=await import('../lib/surface/compaction-reminder.mjs')
  for(const kind of ['abort','replace','revoke']){
   const abort=new AbortController()
   let allowed=[id], release
@@ -118,4 +117,118 @@ test('Web reminder is suppressed for abort, session replacement or revocation du
   release(transaction(3,'first'))
   assert.equal(await result,null)
  }
+})
+
+test('receipt records the actual bounded read, not same-name copies or a recreated session', async t => {
+ const {workspaceRoot,create,user,run,restrict}=fixture(t)
+ const profile=join(workspaceRoot,'profile')
+ mkdirSync(profile)
+ writeFileSync(join(profile,'guide.md'),'PROFILE_COPY_NOT_READ')
+ const handover=create(), command=handover.register({register:def=>def})
+ const session=user(transaction(3,'first'))
+ assert.equal(handover.readReceipt(session,5),null)
+ const result=await run(command,session)
+ assert.doesNotMatch(result.text,/PROFILE_COPY_NOT_READ/)
+ assert.ok(!result.text.includes(workspaceRoot))
+ assert.deepEqual(handover.readReceipt(session,5),{compactionSeq:5,revision:1,files:[{
+  slot:1,path:'guide.md',resolvedPath:realpathSync.native(join(workspaceRoot,'guide.md')),scope:'prefix',bytes:200,status:'read',
+ }]})
+ rmSync(join(workspaceRoot,'guide.md'))
+ assert.match((await run(command,session)).text,/本轮已查看/)
+ assert.equal(handover.readReceipt(session,5).files[0].bytes,200)
+ assert.equal(handover.readReceipt({...session},5),null)
+ restrict()
+ assert.equal(handover.readReceipt(session,5),null)
+})
+
+function receiptReader(handover,session) {
+ const status=createCompactionReminder({enabled:()=>true,sessionIds:()=>[id],getSession:()=>session})
+ return signal=>status(id,signal,(current,event)=>handover.readReceipt(current,event.seq))
+}
+
+test('receipt follows the last verified compaction, never an older read',async t=>{
+ const {create,user,run}=fixture(t)
+ const handover=create(), command=handover.register({register:def=>def})
+ const events=transaction(3,'first'), session=user(events,{header:{}})
+ const read=receiptReader(handover,session)
+ await run(command,session)
+ events.push(invocation(6),result(7,5));session.seq=7
+ assert.equal((await read()).compactionSeq,5)
+ events.push(...transaction(8,'second'));session.seq=10
+ assert.equal(await read(),null)
+ await run(command,session)
+ assert.equal((await read()).compactionSeq,10)
+})
+
+test('an in-flight receipt cannot outlive revocation or a changed session revision',async t=>{
+ for(const kind of ['abort','revoke','change']){
+  const {create,user,run,restrict}=fixture(t)
+  const handover=create(), command=handover.register({register:def=>def})
+  const events=transaction(3,'first'), session=user(events,{header:{}})
+  await run(command,session)
+  const read=receiptReader(handover,session)
+  let release
+  session.readEvents=()=>new Promise(resolve=>{release=resolve})
+  const abort = new AbortController()
+  const pending=read(abort.signal)
+  if(kind==='abort')abort.abort()
+  else if(kind==='revoke')restrict()
+  else session.seq++
+  release(events)
+  assert.equal(await pending,null)
+ }
+})
+
+test('a fresh grant cannot resurrect paths even when nobody polled while revoked',async t=>{
+ const {create,user,run,restrict,restore}=fixture(t)
+ const handover=create(), command=handover.register({register:def=>def})
+ const session=user(transaction(3,'first'),{header:{}})
+ const read=receiptReader(handover,session)
+ await run(command,session)
+ assert.equal((await read()).compactionSeq,5)
+ restrict();restore()
+ assert.equal(await read(),null)
+ assert.match((await run(command,session)).text,/本轮已查看/)
+ assert.equal(await read(),null)
+})
+
+test('partial receipt is available after a read failure and a subsequent zero-read retry clears it',async t=>{
+ const {workspaceRoot,create,user,run}=fixture(t,{section:'当前状态'})
+ const handover=create(), command=handover.register({register:def=>def})
+ const session=user(transaction(3,'first'),{header:{}})
+ const read=receiptReader(handover,session)
+ assert.equal((await run(command,session)).kind,'error')
+ const first=await read()
+ assert.equal(first.revision,1)
+ assert.deepEqual(first.files.map(file=>file.path),['guide.md'])
+ assert.equal((await run(command,session)).kind,'error')
+ const second=await read()
+ assert.equal(second.compactionSeq,first.compactionSeq)
+ assert.notEqual(second.revision,first.revision)
+ rmSync(join(workspaceRoot,'guide.md'))
+ assert.equal((await run(command,session)).kind,'error')
+ assert.equal(await read(),null)
+})
+
+test('authorized sessions with the same compaction sequence keep separate actual-read receipts',async t=>{
+ const other='session-fedcba98-abcd'
+ const {workspaceRoot,create,user,run}=fixture(t,{section:'当前状态',additionalIds:[other]})
+ const handover=create(), command=handover.register({register:def=>def})
+ const a=user(transaction(3,'a'),{header:{}})
+ const b=user(transaction(3,'b'),{id:other,header:{}})
+ const sessions=new Map([[id,a],[other,b]])
+ const status=createCompactionReminder({enabled:()=>true,sessionIds:()=>[id,other],getSession:key=>sessions.get(key)})
+ const actual=key=>status(key,undefined,(current,event)=>handover.readReceipt(current,event.seq))
+ assert.equal(await actual(id),null,'configured files are not themselves proof of reading')
+ assert.equal((await run(command,a)).kind,'error','partly read: registered progress is missing')
+ const first=await actual(id)
+ assert.equal(first.compactionSeq,5)
+ assert.deepEqual(first.files.map(({path,bytes})=>[path,bytes]),[['guide.md',200]])
+ assert.equal(await actual(other),null,'a different allowed session has not actually read yet')
+ writeFileSync(join(workspaceRoot,'guide.md'),'B'.repeat(300))
+ assert.equal((await run(command,b)).kind,'error')
+ const second=await actual(other)
+ assert.equal(second.compactionSeq,first.compactionSeq)
+ assert.deepEqual(second.files.map(({path,bytes})=>[path,bytes]),[['guide.md',300]])
+ assert.deepEqual(await actual(id),first,'same sequence and same configured file must not swap session receipts')
 })
