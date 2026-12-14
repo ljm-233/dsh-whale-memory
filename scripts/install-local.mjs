@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 把三个插件装进一个 profile（默认 ~/.dsh/profiles/web）。
+ * 默认只把鲸鱼记忆主插件装进一个 profile（默认 ~/.dsh/profiles/web）。
  *
  * dsh 更新或 pnpm 重装时，手工复制进去的包会被清掉——
  * 这个脚本用来一条命令恢复，顺便把 bundles 名单补全。
@@ -24,7 +24,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, r
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { verifyInstall } from './verify-install.mjs'
+import { PACKAGES, verifyInstall } from './verify-install.mjs'
 import { loadLayerConfig } from '../lib/dump-config.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -40,7 +40,7 @@ if (flag('help') || argv.includes('-h')) {
   console.log(`用法: node scripts/install-local.mjs [选项]
 
   --profile <dir>        目标 profile（默认 ~/.dsh/profiles/web）
-  --with-companions     额外启用群聊语料和主动消息（默认不启用）
+  --with-companions     额外安装并启用群聊语料和主动消息（默认不碰现有副本）
   --with-group-dump      顺带装第二层落盘定时器（写 ~/.config/systemd/user/ 并 enable --now）
   --render-units <dir>   只把 unit 模板渲染到 <dir>，不装包、不动 systemd
   --config <file.json>   换一份配置来渲染（默认读设置页那份）
@@ -95,11 +95,6 @@ if (flag('with-group-dump') && process.platform !== 'linux') {
 
 const profile = flagValue('profile') ?? join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'profiles', 'web')
 
-const packages = [
-  { dir: root, name: 'dsh-whale-memory' },
-  { dir: join(root, 'corpus'), name: 'dsh-group-corpus' },
-  { dir: join(root, 'proactive'), name: 'dsh-proactive-message' },
-]
 
 if (!existsSync(join(profile, 'package.json'))) {
   console.error(`不是 profile 目录：${profile}`)
@@ -114,7 +109,16 @@ if (!Array.isArray(bundles)) {
   console.error('package.json 里没有 dsh.profile.bundles，先确认这是 DSH profile')
   process.exit(1)
 }
-const enabled = flag('with-companions') ? packages : packages.slice(0, 1)
+const withCompanions = flag('with-companions')
+const enabled = withCompanions ? PACKAGES : PACKAGES.slice(0,1)
+if (enabled.some(({dir,name}) => {
+  try { return JSON.parse(readFileSync(join(dir,'package.json'),'utf8')).name !== name }
+  catch { return true }
+})) {
+  console.error('所选插件源文件不完整；安装伴随插件需要完整源码仓库。')
+  process.exit(1)
+}
+
 for (const pkg of enabled) if (!bundles.includes(pkg.name)) bundles.push(pkg.name)
 
 const lock = join(profile, '.whale-install.lock')
@@ -133,7 +137,7 @@ const swaps = []
 let keepRecovery = false
 try {
   writeFileSync(join(stage, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
-  for (const pkg of packages) {
+  for (const pkg of enabled) {
     const target = join(stageModules, pkg.name)
     mkdirSync(target, { recursive: true })
     for (const entry of ['lib', 'client.js', 'cordis.patch.yml', 'package.json', 'README.md', 'LICENSE', 'NOTICE']) {
@@ -141,10 +145,10 @@ try {
       if (existsSync(source)) cpSync(source, join(target, entry), { recursive: true })
     }
   }
-  const staged = verifyInstall(stage)
+  const staged = verifyInstall(stage, {withCompanions})
   if (!staged.ok || staged.skipped) throw new Error('临时副本校验失败，当前安装未改动')
   mkdirSync(nodeModules, { recursive: true })
-  for (const { name } of packages) {
+  for (const { name } of enabled) {
     const target = join(nodeModules, name)
     const old = join(stage, `old-${name}`)
     let hadOld = false
@@ -156,7 +160,7 @@ try {
     renameSync(join(stageModules, name), target)
     swap.replaced = true
   }
-  const report = verifyInstall(profile)
+  const report = verifyInstall(profile, {withCompanions})
   if (!report.ok || report.skipped) throw new Error('安装副本校验失败')
   renameSync(join(stage, 'package.json'), manifestPath)
   const total = report.packages.reduce((n, p) => n + p.files, 0)

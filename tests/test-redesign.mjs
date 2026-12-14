@@ -119,7 +119,7 @@ test('nested Git checkout, untracked file, and a link outside the workspace', as
   } catch (error) { if (process.platform !== 'win32' || error.code !== 'EPERM') throw error }
 })
 
-test('installer leaves invalid profiles intact and stages all three packages in a valid fixture', (t) => {
+test('installer preserves existing companions unless explicitly selected', (t) => {
   const root = fixture(t)
   const packagePath = join(root, 'package.json')
   const installed = join(root, 'node_modules', 'dsh-whale-memory')
@@ -141,12 +141,23 @@ test('installer leaves invalid profiles intact and stages all three packages in 
   assert.match(interrupted.stderr, /injected manifest swap failure/)
   assert.equal(readFileSync(join(installed, 'marker'), 'utf8'), 'old package fixture')
   assert.deepEqual(JSON.parse(readFileSync(packagePath)).dsh.profile.bundles, ['unrelated'])
+  const companions = ['dsh-group-corpus','dsh-proactive-message']
+  for (const name of companions) {
+    const dir = join(root,'node_modules',name)
+    mkdirSync(dir,{recursive:true})
+    writeFileSync(join(dir,'local-patch'),'leave this alone')
+  }
   const result = install()
   assert.equal(result.status, 0, result.stdout + result.stderr)
+  for (const name of companions) assert.equal(readFileSync(join(root,'node_modules',name,'local-patch'),'utf8'),'leave this alone')
+  const checked = spawnSync(process.execPath, ['scripts/verify-install.mjs','--profile',root,'--json'],{encoding:'utf8'})
+  assert.equal(checked.status,0,checked.stderr)
+  assert.deepEqual(JSON.parse(checked.stdout).packages.map(({name})=>name),['dsh-whale-memory'])
   assert.deepEqual(JSON.parse(readFileSync(packagePath)).dsh.profile.bundles,
     ['unrelated', 'dsh-whale-memory'])
   const companion = spawnSync(process.execPath, ['scripts/install-local.mjs', '--profile', root, '--with-companions'], { encoding: 'utf8' })
   assert.equal(companion.status, 0, companion.stderr)
+  for (const name of companions) assert.throws(()=>readFileSync(join(root,'node_modules',name,'local-patch')), {code:'ENOENT'})
   assert.deepEqual(JSON.parse(readFileSync(packagePath)).dsh.profile.bundles,
     ['unrelated', 'dsh-whale-memory', 'dsh-group-corpus', 'dsh-proactive-message'])
 })
@@ -172,7 +183,7 @@ test('an abrupt install stop preserves the old files and blocks a blind retry', 
       if (basename(dst) === 'old-dsh-group-corpus') process.exit(91);
     };
     syncBuiltinESMExports();`)
-  const run = (...flags) => spawnSync(process.execPath, [...flags, 'scripts/install-local.mjs', '--profile', root], { encoding: 'utf8' })
+  const run = (...flags) => spawnSync(process.execPath, [...flags, 'scripts/install-local.mjs', '--profile', root, '--with-companions'], { encoding: 'utf8' })
   const interrupted = run('--import', pathToFileURL(injector).href)
   assert.equal(interrupted.status, 91, interrupted.stderr)
   const lock = join(root, '.whale-install.lock')
