@@ -22,9 +22,9 @@
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PACKAGES, verifyInstall } from './verify-install.mjs'
+import { isSourceBackup, PACKAGES, verifyInstall } from './verify-install.mjs'
 import { loadLayerConfig } from '../lib/dump-config.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -142,7 +142,7 @@ try {
     mkdirSync(target, { recursive: true })
     for (const entry of ['lib', 'client.js', 'cordis.patch.yml', 'package.json', 'README.md', 'LICENSE', 'NOTICE']) {
       const source = join(pkg.dir, entry)
-      if (existsSync(source)) cpSync(source, join(target, entry), { recursive: true })
+      if (existsSync(source)) cpSync(source, join(target, entry), { recursive: true, filter: path => !isSourceBackup(basename(path)) })
     }
   }
   const staged = verifyInstall(stage, {withCompanions})
