@@ -19,6 +19,8 @@ const root=mkdtempSync(join(tmpdir(),'whale-web-recall-'))
 const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','default-workspace'), dshHome=join(root,'dsh')
 mkdirSync(cwd,{recursive:true})
 const seen=[]
+const inlineInput='WEB_INLINE_CODE_SPLIT'
+const inlineParts=['打开 `USER.md`。','再看 `foo_bar.js`。','读完就好。']
 const mock=createServer(async(req,res)=>{
   if(req.url==='/health'){res.writeHead(200).end(); return}
   if(req.method!=='POST'||req.url?.split('?')[0]!=='/v1/messages'){res.writeHead(404).end();return}
@@ -30,7 +32,10 @@ const mock=createServer(async(req,res)=>{
   send('message_start',{message:{id:'msg_fixture_'+seen.length,type:'message',role:'assistant',model:'fixture',content:[],
    stop_reason:null,stop_sequence:null,usage:{input_tokens:9,output_tokens:0}}})
   send('content_block_start',{index:0,content_block:{type:'text',text:''}})
-  send('content_block_delta',{index:0,delta:{type:'text_delta',text:'DSH_MOCK_OK'}})
+  const current=payload.messages?.findLast(entry=>entry.role==='user')
+  const text=current?.content?.some(part=>part.type==='text'&&part.text===inlineInput)
+    ? inlineParts.join('\n\n‹分条›\n\n') : 'DSH_MOCK_OK'
+  send('content_block_delta',{index:0,delta:{type:'text_delta',text}})
   send('content_block_stop',{index:0})
   send('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:5}})
   send('message_stop',{});res.end()
@@ -211,6 +216,16 @@ try{
  const resumed=await say('继续盘点这个仓库')
  assert.doesNotMatch(JSON.stringify(resumed),/INDEX_NAV_CHECK_ONLY|HANDOVER_(?:NAV_CHECK_ONLY|TASK|STOP|NEXT)/)
  assert.equal(traces.length,2)
+ const requestsBeforeInline=seen.length
+ await say(inlineInput)
+ const shaped=page.locator('[data-whale-final-body-count="3"]')
+ await shaped.waitFor({state:'visible',timeout:8000})
+ assert.deepEqual(await shaped.locator('[data-whale-final-body-part]').allTextContents(),inlineParts.map(x=>x.replaceAll('`','')))
+ assert.deepEqual(await shaped.locator('code').allTextContents(),['USER.md','foo_bar.js'])
+ assert.doesNotMatch(await page.locator('body').innerText(),/‹分条›/)
+ assert.equal(seen.length,requestsBeforeInline+1,'showing the bubbles must not invoke the model again')
+ console.log('WEB_INLINE_CODE_SPLIT_OK: three visible bubbles, two native code elements, no raw delimiters')
+
  console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
 
 }catch(e){

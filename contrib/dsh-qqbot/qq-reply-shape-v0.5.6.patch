@@ -484,10 +484,10 @@ index 1a5e2f7..1a4b5a1 100644
    }
 diff --git a/src/transport/whale-shape.test.ts b/src/transport/whale-shape.test.ts
 new file mode 100644
-index 0000000..aa8d184
+index 0000000..d76fee3
 --- /dev/null
 +++ b/src/transport/whale-shape.test.ts
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,176 @@
 +import { describe, expect, it, vi } from 'vitest';
 +import { createOutboundHandler, createTurnTracker } from './outbound.ts';
 +import { QqInputRegistry } from './qq-input-origin.ts';
@@ -632,7 +632,10 @@ index 0000000..aa8d184
 +    expect(shapeMode('分成两条消息：放松和晚安')).toBe(2);
 +    expect(shapeMode('米鱼，今天怎么样')).toBe('auto');
 +    expect(shapeMode('今天只发一条给我')).toBeUndefined();
-+    expect(shapeParts('代码：\n‹分条›\n`x`', 'auto', 420)).toBeUndefined();
++    expect(shapeParts('文件 `USER.md`\n‹分条›\n文件 `foo_bar.js`\n‹分条›\n好了', 'auto', 420))
++      .toEqual(['文件 `USER.md`', '文件 `foo_bar.js`', '好了']);
++    expect(shapeParts('代码：\n‹分条›\n`x', 'auto', 420)).toBeUndefined();
++    expect(shapeParts('代码：\n‹分条›\n```sh\nx\n```', 'auto', 420)).toBeUndefined();
 +  });
 +});
 +
@@ -663,10 +666,10 @@ index 0000000..aa8d184
 +});
 diff --git a/src/transport/whale-shape.ts b/src/transport/whale-shape.ts
 new file mode 100644
-index 0000000..6442b03
+index 0000000..fe83db0
 --- /dev/null
 +++ b/src/transport/whale-shape.ts
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,49 @@
 +import type { ChatScope, ReplyTarget } from '../types.ts';
 +
 +export type ShapePolicy = (scope: ChatScope) => boolean;
@@ -691,12 +694,17 @@ index 0000000..6442b03
 +  return text.replace(boundary, '\n').trim();
 +}
 +
++function maskInlineCode(text: string): string {
++  return text.replace(/\x60([^\x60]+)\x60/gu, (span, code: string) => code === code.trim() ? '•' : span);
++}
++
 +export function shapeParts(text: string, mode: ShapeMode, limit: number): string[] | undefined {
 +  if (!text.includes('‹分条›')) return undefined;
 +  const parts = text.trim().split(boundary).map(x => x.trim());
 +  if (![2, 3].includes(parts.length) || (mode !== 'auto' && parts.length !== mode)) return undefined;
 +  if (!parts.every(line => line.length > 0 && line.length <= Math.min(limit, 420)
-+      && !/[\u0000-\u001f\u007f\x60*_[\]<>|\\~]|‹\s*分(?:条)?\s*›|(?:https?:\/\/|www\.)/iu.test(line)
++      && !/[\u0000-\u001f\u007f<>\\]|\x60{2}|‹\s*分(?:条)?\s*›/u.test(line)
++      && !/[\x60*_[\]|~]|(?:https?:\/\/|www\.)/iu.test(maskInlineCode(line))
 +      && !/^(?:[-+#]\s|\d+[.)、]\s*|[一二三四五六七八九十]+、)/u.test(line))) return undefined;
 +  return parts;
 +}

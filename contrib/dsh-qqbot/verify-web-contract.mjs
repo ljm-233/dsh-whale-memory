@@ -16,7 +16,7 @@ const {splitBodyNode,qqInputNode,ordinaryQqNode}=client.__test;
 const config={messageHandlingMode:'queue',appId:'synthetic-app',textChunkLimit:420,streaming:true};
 const logger={info(){},warn(){},debug(){},error(){}};
 for (const [group,scope] of [[true,'group'],[false,'c2c']]) {
-  for (const mode of ['split','single','split-after-write','single-after-write']) {
+  for (const mode of ['split','single','split-inline','split-after-write','single-after-write']) {
     const split=mode.startsWith('split');
     const withWrite=mode.endsWith('after-write');
     const inputs=new QqInputRegistry();
@@ -42,7 +42,9 @@ for (const [group,scope] of [[true,'group'],[false,'c2c']]) {
     const location={kind:'turn',turn:{turn}};
     const out=createOutboundHandler(manager,sink,config,logger,undefined,undefined,
       createTurnTracker(manager,config,logger,inputs),()=>true);
-    const text=split?'先休息一会儿\n‹分条›\n晚安':'晚安';
+    const expected=mode==='split-inline' ? ['打开 `USER.md`','再看 `foo_bar.js`','晚安']
+      : split ? ['先休息一会儿','晚安'] : ['晚安'];
+    const text=expected.join('\n‹分条›\n');
     const evt=(type,data)=>({type,data:{turn,...data}});
     const start=evt('turn/start',{});
     const body=evt('assistant/message',{message:{content:[{type:'text',text}]}});
@@ -57,13 +59,14 @@ for (const [group,scope] of [[true,'group'],[false,'c2c']]) {
     let state=splitBodyNode.start(null,{event:start});
     for(const event of [...toolEvents,body,done]) state=splitBodyNode.update({state},{event,location});
     const web=splitBodyNode.buildViewNode({key:'k',id:'3',state});
-    if (split) assert.deepEqual(delivered.map(x=>x[1]),Array.from(web.data.parts));
+    assert.deepEqual(delivered.map(x=>x[1]),expected);
+    if (split) assert.deepEqual(Array.from(web.data.parts),expected);
     else {
       assert.equal(web,null);
       assert.equal(ordinaryQqNode.start(null,{event:done,location},{previous:()=>({state:owned,matches:[{location}]})}).qqOwned,true);
       assert.deepEqual(delivered.map(x=>x[1]),['晚安']);
     }
-    assert.deepEqual(delivered.map(x=>x[0].msgId),Array(split?2:1).fill('synthetic-id'));
-    console.log(scope, mode, split?'2 QQ sends and 2 Web projection bubbles':'1 QQ send and eligible for 1 ordinary Web bubble');
+    assert.deepEqual(delivered.map(x=>x[0].msgId),Array(expected.length).fill('synthetic-id'));
+    console.log(scope, mode, split?expected.length+' QQ sends and '+expected.length+' Web projection bubbles':'1 QQ send and eligible for 1 ordinary Web bubble');
   }
 }
