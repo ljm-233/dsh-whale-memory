@@ -1,12 +1,13 @@
 /** Real DSH headless process, loopback-only mock, disposable profiles and SQLite. */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { openMemory } from '../lib/core/schema.mjs'
+import { openMemoryWriterDb } from '../lib/core/memory-writer-db.mjs'
 import { createBackup } from '../lib/core/backup.mjs'
 import { makeLongSessionFixture } from './make-long-session-fixture.mjs'
 import { scoreRuns } from './score-long-session.mjs'
@@ -45,6 +46,7 @@ const logWireSizes = (scenario, payloads) => {
     total: payloads.reduce((n,p) => n + bytes(p), 0),
   }))
 }
+let checkCompetingWriter
 const server = createServer(async (req, res) => {
   try {
     if (req.method !== 'POST' || req.url?.split('?')[0] !== '/v1/messages') {
@@ -61,6 +63,11 @@ const server = createServer(async (req, res) => {
     // Adding tools to a resumed turn may append a system projection after the user message.
     const last = body.messages?.findLast(({role}) => role !== 'system')?.content ?? []
     const messages = JSON.stringify(body.messages ?? [])
+    if (checkCompetingWriter && messages.includes('PROJECT_CHECK_CI test-off')) {
+      const check = checkCompetingWriter
+      checkCompetingWriter = null
+      await check()
+    }
     const project = hasBash(body) && messages.includes('PROJECT_CHECK_CI')
     const recall = body.tools?.some((t) => t.name === 'memory_recall') && messages.includes('RECALL_CHECK_CI')
     const toolDone = Array.isArray(last) && last.some((x) => x.type === 'tool_result')
@@ -92,7 +99,7 @@ const server = createServer(async (req, res) => {
   }
 })
 
-function run(command, args, env) {
+function run(command, args, env, captureFailure = false) {
   return new Promise((ok, fail) => {
     const child = spawn(command, args, { cwd, env, stdio: ['ignore','pipe','pipe'] })
     let stdout = '', stderr = ''
@@ -102,7 +109,8 @@ function run(command, args, env) {
     child.once('error', (e) => { clearTimeout(timer); fail(e) })
     child.once('close', (code, signal) => {
       clearTimeout(timer)
-      if (code === 0) ok(stdout)
+      if (captureFailure) ok({code,signal,stdout,stderr})
+      else if (code === 0) ok(stdout)
       else fail(new Error(command + ' exited ' + (code ?? signal) + '\n' + stdout.slice(-2000) + '\n' + stderr.slice(-2500)))
     })
   })
@@ -121,7 +129,7 @@ try {
     EMBED_URL: url,
   }
   const node = process.execPath
-  const invoke = (args) => run(node,[resolve(dsh),...args],env)
+  const invoke = (args, subprocessEnv = env) => run(node,[resolve(dsh),...args],subprocessEnv)
   let ownerSession
   const scoredEvidence = []
   for (const [name,card,project] of [['test-off',false,true],['test-on',true,true],['test-friend',true,false]]) {
@@ -146,7 +154,56 @@ try {
     }
     const prompt=project ? 'PROJECT_CHECK_CI '+name : 'FRESH_PROFILE_CI'
     const requestStart=requestLog.length
-    const output=await invoke(['--profile',name,'--json','--permission-mode','read-only','--approval-policy','never',prompt])
+    let subprocessEnv = env, afterWriterExit
+    if (name === 'test-off') {
+      const registry = join(root,'writer-leases')
+      mkdirSync(registry)
+      const lockDir = realpathSync.native(registry)
+      subprocessEnv = {...env,WHALE_MEMORY_WRITER_LEASE_DIR:lockDir}
+      const next = join(root,'SYNTHETIC-NEXT.md')
+      writeFileSync(next,'- [ ] Verify coordination fixture\n')
+      const group = join(root,'synthetic-group.db')
+      const gdb = new DatabaseSync(group)
+      try { gdb.exec('CREATE TABLE messages(sender_id TEXT)') } finally { gdb.close() }
+      const invokeScript = (name, ...args) => run(node,[join(repo,'scripts',name), '--db',dbPath,...args],subprocessEnv)
+      checkCompetingWriter = async () => {
+        assert.equal(readdirSync(registry).length,1)
+        for (const [script,args] of [
+          ['task-sync.mjs',['--next',next]],
+          ['memory-tidy.mjs',[]],
+          ['backfill-speakers.mjs',['--group-db',group,'--migrate']],
+          ['backfill-person-openid.mjs',['--group-db',group,'--migrate']],
+        ]) {
+          await assert.rejects(invokeScript(script,...args), /WHALE_WRITER_BUSY/, script)
+          assert.equal(readdirSync(registry).length,1)
+        }
+        assert.match(await invokeScript('task-sync.mjs','--next',next,'--dry-run'), /dry-run/)
+      }
+      afterWriterExit = async () => {
+        assert.equal(checkCompetingWriter,null)
+        assert.deepEqual(readdirSync(registry),[])
+        assert.match(await invokeScript('task-sync.mjs','--next',next), /未完成项 1 条/)
+        assert.deepEqual(readdirSync(registry),[])
+        const holder=openMemoryWriterDb(dbPath,{lockDir})
+        try {
+          const deniedPrompt='SYNTHETIC_BUSY_HOST_REFUSES_MEMORY'
+          const firstRequest=requestLog.length
+          const attempt=await run(node,[resolve(dsh),'--profile',name,'--json','--permission-mode','read-only',
+            '--approval-policy','never',deniedPrompt],subprocessEnv,true)
+          assert.equal(attempt.signal,null)
+          assert.match(attempt.stderr+'\n'+attempt.stdout,/WHALE_WRITER_BUSY/)
+          for (const wire of requestLog.slice(firstRequest)) {
+            assert.equal(privateDeclarations(wire).length,0)
+            assert.ok(!JSON.stringify(wire).includes('工作文件导航'))
+          }
+          assert.equal(holder.prepare('SELECT 1 FROM entries WHERE u=?').get(deniedPrompt),undefined)
+          assert.equal(readdirSync(registry).length,1)
+        } finally { holder.close() }
+        assert.deepEqual(readdirSync(registry),[])
+        console.log('OK coordinated startup: active DSH refused four maintenance writers; dry-run and post-close maintenance succeeded; a held lease also prevented DSH memory startup')
+      }
+    }
+    const output=await invoke(['--profile',name,'--json','--permission-mode','read-only','--approval-policy','never',prompt],subprocessEnv)
     const events=output.split('\n').filter((s)=>s.startsWith('{')).map((s)=>JSON.parse(s))
     assert.equal(events.findLast((e)=>e.type==='final')?.text,project ? 'PROJECT_OK' : 'FRESH_OK',name)
     if (name === 'test-friend') ownerSession=events.find((e)=>e.type==='session')?.sessionId
@@ -188,6 +245,7 @@ try {
     finally { db.close() }
     logWireSizes(name,requests)
     console.log('OK '+name+': provider payload, tool results and per-profile storage')
+    await afterWriterExit?.()
   }
   const scored = scoreRuns(scoredEvidence)
   assert.equal(scored.rows.length, 4)

@@ -11,8 +11,8 @@
  *
  * 幂等：同一份 NEXT 跑两次，第二次三项计数都是 0。
  */
+import { openMemoryWriterDb } from '../lib/core/memory-writer-db.mjs'
 import { existsSync, readFileSync } from 'node:fs'
-import { openDb } from '../lib/core/db-open.mjs'
 import { ensureTaskTable, parseOpen, syncFromNext, stackTop } from '../lib/tasks.mjs'
 
 const argv = process.argv.slice(2)
@@ -38,9 +38,6 @@ if (!existsSync(nextPath)) {
   process.exit(0)
 }
 
-const db = openDb(dbPath, { timeout: 5000 })
-ensureTaskTable(db)
-
 if (dryRun) {
   const md = readFileSync(nextPath, 'utf8')
   const items = parseOpen(md)
@@ -49,6 +46,8 @@ if (dryRun) {
   process.exit(0)
 }
 
+const db = openMemoryWriterDb(dbPath, { timeout: 5000 })
+ensureTaskTable(db)
 const r = syncFromNext(db, { nextPath, space })
 console.log(`NEXT：${nextPath}`)
 console.log(`库：${dbPath}（空间 ${space}）`)
@@ -56,4 +55,4 @@ console.log(`未完成项 ${r.total} 条 → 插入 ${r.inserted} / 复活 ${r.r
 const top = stackTop(db, { space, limit: 3 })
 if (top.length > 0) console.log(`栈顶：${top.map((t) => `${t.title}(${t.status})`).join(' / ')}`)
 else console.log('栈顶：空')
-process.exit(0)
+db.close()

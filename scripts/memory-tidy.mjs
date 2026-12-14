@@ -12,10 +12,10 @@
  * 嵌入服务不在时补向量那步记失败就继续，剩下的步骤照跑。
  * 真跑之前先强制备份一份（<记忆库>/backups/memory-pre-tidy-<时间戳>.db），备不成就不动库。
  */
+import { openMemoryWriterDb } from '../lib/core/memory-writer-db.mjs'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { openDb } from '../lib/core/db-open.mjs'
 import { createBackup } from '../lib/core/backup.mjs'
 import { tidyMemory } from '../lib/tidy.mjs'
 import { embedTexts } from '../lib/vector.mjs'
@@ -63,7 +63,7 @@ if (!existsSync(dbPath)) {
 }
 
 const dryRun = flag('--dry-run')
-const db = openDb(dbPath, { timeout: 5000, readOnly: dryRun })
+const db = openMemoryWriterDb(dbPath, { timeout: 5000, readOnly: dryRun })
 
 // 真跑之前先强制留一份（带时间戳，不覆盖当天那份）：
 // 补向量本身不算写条目，但热区会动，出事故得能回滚。

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { admitLeasedPinnedMemory, admitPinnedMemory } from '../lib/core/schema.mjs'
+import { admitLeasedPinnedMemory, admitPinnedMemory, openMemory } from '../lib/core/schema.mjs'
 import { admitExistingStore } from '../lib/core/store-startup-admission.mjs'
 
 const pin = Object.freeze({ instanceId: randomUUID(), storeId: randomUUID() })
@@ -328,4 +329,59 @@ test('a lease alone cannot pass the real guard; rejection releases only after cl
   assert.deepEqual(counts(),[1,1])
   assert.deepEqual(readFileSync(file),before)
   assert.deepEqual(readdirSync(lockDir),[])
+})
+
+test('startup and all maintenance entries coordinate on paths with spaces, Unicode and URI metacharacters', t => {
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'鲸鱼 支持 #% ')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const memoryDir=join(root,'鱼 1 #%'), dbPath=join(memoryDir,'记忆 #% .db')
+  const lockDir=join(root,'写入登记 #%')
+  mkdirSync(lockDir)
+  const seed=openMemory({memoryDir,dbPath})
+  seed.close()
+  const previous=process.env.WHALE_MEMORY_WRITER_LEASE_DIR
+  process.env.WHALE_MEMORY_WRITER_LEASE_DIR=lockDir
+  t.after(()=>{
+    if(previous===undefined) delete process.env.WHALE_MEMORY_WRITER_LEASE_DIR
+    else process.env.WHALE_MEMORY_WRITER_LEASE_DIR=previous
+  })
+  const owner=openMemory({memoryDir,dbPath})
+  try {
+    const next=join(root,'任务清单 #% .md')
+    writeFileSync(next,'- [ ] Verify separate process\n')
+    const group=join(root,'群档 #% .db')
+    const gdb=new DatabaseSync(group)
+    try { gdb.exec('CREATE TABLE messages(sender_id TEXT, text TEXT, sent_at INTEGER)') } finally {gdb.close()}
+    const invoke = (name, extra=[]) => spawnSync(process.execPath,[
+      fileURLToPath(new URL('../scripts/'+name,import.meta.url)), '--db',dbPath,...extra,
+    ],{encoding:'utf8',timeout:15000,windowsHide:true})
+    const maintenance=[
+      ['task-sync.mjs',['--next',next]],
+      ['memory-tidy.mjs',[]],
+      ['backfill-speakers.mjs',['--group-db',group,'--migrate']],
+      ['backfill-person-openid.mjs',['--group-db',group,'--migrate']],
+    ]
+    for(const [name,args] of maintenance){
+      const refused=invoke(name,args)
+      assert.notEqual(refused.status,0,name)
+      assert.match(refused.stderr,/WHALE_WRITER_BUSY/,name)
+      assert.equal(readdirSync(lockDir).length,1)
+    }
+    assert.equal(invoke('task-sync.mjs',['--next',next,'--dry-run']).status,0)
+    const missing=join(root,'absent')
+    assert.throws(()=>openMemory({memoryDir:missing,dbPath:join(missing,'memory.db')}), {code:'WHALE_WRITER_TARGET_UNAVAILABLE'})
+    assert.equal(existsSync(missing),false)
+
+    owner[Symbol.dispose]()
+    owner.close()
+    for(const [name,args] of maintenance){
+      const successful=invoke(name,args)
+      assert.equal(successful.status,0,name+' '+successful.stderr)
+      assert.deepEqual(readdirSync(lockDir),[],name)
+    }
+    assert.ok(existsSync(dbPath))
+    const verify=new DatabaseSync(dbPath,{readOnly:true})
+    try { assert.equal(verify.prepare("SELECT COUNT(*) AS c FROM task WHERE title='Verify separate process'").get().c,1) }
+    finally {verify.close()}
+  } finally { owner.close() }
 })
