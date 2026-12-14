@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { openMemory } from '../lib/core/schema.mjs'
+import { createNightly } from '../lib/nightly.mjs'
 import { createBackup } from '../lib/core/backup.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'whale-backup-'))
@@ -42,6 +44,26 @@ try {
     assert.equal(restored.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
     assert.deepEqual(restored.prepare('SELECT text FROM entries ORDER BY rowid').all().map(row => row.text), ['first','second'])
   } finally { restored.close() }
+  const brokenDir = join(root,'corrupt #% 今日备份')
+  mkdirSync(brokenDir)
+  const brokenPath = join(brokenDir,'memory-2099-02-03.db')
+  for (const content of ['synthetic truncated database','']) {
+    writeFileSync(brokenPath, content)
+    const broken = createBackup({ ...settings, db, config:{backup:{dir:brokenDir}} })
+    assert.equal(broken.backupNow().reason,'existing-backup-invalid')
+    assert.equal(readFileSync(brokenPath,'utf8'),content)
+    assert.deepEqual(readdirSync(brokenDir),['memory-2099-02-03.db'])
+  }
+  const fullDb = openMemory({ memoryDir:root, dbPath:join(root,'nightly-source.db'), config:{}, space:()=> 'default' })
+  try {
+    const broken = createBackup({ ...settings, db:fullDb, config:{backup:{dir:brokenDir}} })
+    const nightly = createNightly({ ...settings, db:fullDb, backupNow:broken.backupNow })
+    const night = nightly.run()
+    assert.equal(night.ok,false)
+    assert.equal(night.backup,'existing-backup-invalid')
+    assert.equal(night.reason,'backup-failed')
+    assert.equal(nightly.hasCompleted('2099-02-03','default'),false)
+  } finally {fullDb.close()}
   console.log('OK backup retention: labelled snapshot, verified replacement, failure preservation and isolated restore')
 } finally {
   db.close()
