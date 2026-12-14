@@ -41,7 +41,8 @@ const freshDb = () => {
     CREATE TABLE entries (id INTEGER PRIMARY KEY AUTOINCREMENT, u TEXT, a TEXT, t INTEGER, w REAL DEFAULT 1, emo TEXT DEFAULT '[]', vec BLOB, hot INTEGER DEFAULT 1, space TEXT DEFAULT 'default', hits INTEGER DEFAULT 0, tier INTEGER DEFAULT 0, lastHit INTEGER NOT NULL DEFAULT 0, owner TEXT DEFAULT '');
     CREATE TABLE facts (id INTEGER PRIMARY KEY AUTOINCREMENT, f TEXT, space TEXT DEFAULT 'default',
       valid_from INTEGER NOT NULL DEFAULT 0, valid_until INTEGER);
-    CREATE TABLE diary (day TEXT PRIMARY KEY, text TEXT, created_at INTEGER);
+    CREATE TABLE diary_source_scope(day TEXT PRIMARY KEY, approval TEXT NOT NULL);
+    CREATE TABLE scoped_diary (space TEXT NOT NULL, day TEXT, text TEXT, created_at INTEGER, PRIMARY KEY(space,day));
     CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE stats (k TEXT PRIMARY KEY, v INTEGER NOT NULL DEFAULT 0);
   `)
@@ -71,7 +72,8 @@ const db = freshDb()
 const now = Date.now()
 db.prepare('INSERT INTO facts (f) VALUES (?)').run('主人的名字是 ljm')
 db.prepare('INSERT INTO entries (u,a,t,w,emo,vec,hot) VALUES (?,?,?,?,?,?,1)').run('最近在调插件', '嗯', now - 1000, 1, '[]', null)
-db.prepare('INSERT INTO diary (day,text,created_at) VALUES (?,?,?)').run('2026-10-30', '今天把插件修好了', now)
+db.prepare('INSERT INTO scoped_diary (space,day,text,created_at) VALUES (?,?,?,?)').run('default', '2026-10-30', '今天把插件修好了', now)
+db.prepare('INSERT INTO diary_source_scope VALUES(?,?)').run('2026-10-30', 'fixture')
 writeFileSync(join(dir, 'HANDOVER.md'), '## 我是谁\n米鱼\n## 上次做到哪\n换注入点\n## 下一步\n写测试\n## 别再犯\n别乱改\n')
 
 const bumps = []
@@ -79,7 +81,7 @@ const card = createRecall(depsOf(db, { bumpStat: (k) => bumps.push(k) })).card
 const text = card({ session: { id: 'session-test-1' } })
 check('事实进卡片', text.includes('主人的名字是 ljm'), text.slice(0, 60))
 check('热区进卡片', text.includes('最近在调插件'))
-check('日记进卡片', text.includes('今天把插件修好了'))
+check('日记保留在库里，不进入卡片', !text.includes('今天把插件修好了'))
 check('交接条进卡片', text.includes('换注入点'))
 check('带「严禁编造」的抬头', text.includes('严禁编造'))
 // 交接条在注入前会把标题行剥掉（原本的行为），所以四段的标题看不见，nudge 会催一次
@@ -410,8 +412,8 @@ check('没有 agent 也能出卡', typeof noAgent === 'string' && noAgent.includ
   check('同一指纹 6 次调用只记一次命中', hitsOf() === 1, `hits=${hitsOf()}`)
   check('幂等不重复记账', readMeta(gdb).count === 1, JSON.stringify(readMeta(gdb).count))
 
-  // 卡片内容变了（多一篇日记）→ 指纹变 → 再记一次
-  gdb.prepare('INSERT INTO diary (day,text,created_at) VALUES (?,?,?)').run('2026-11-05', '今天把三道闸接上了', Date.now())
+  // 卡片内容变了（新事实）→ 指纹变 → 再记一次
+  gdb.prepare('INSERT INTO facts(f) VALUES(?)').run('今天把三道闸接上了')
   const changed = rec.card({ session: { id: 's-gate' } })
   check('指纹变了重新生成', changed !== first && changed.includes('今天把三道闸接上了'), changed.slice(0, 80))
   check('指纹变了才再 +1', hitsOf() === 2, `hits=${hitsOf()}`)
@@ -425,7 +427,7 @@ check('没有 agent 也能出卡', typeof noAgent === 'string' && noAgent.includ
   await capRec.associate('s-cap', ASK)
   const outs = []
   for (let i = 1; i <= 5; i += 1) {
-    capDb.prepare('INSERT INTO diary (day,text,created_at) VALUES (?,?,?)').run(`2026-11-0${i}`, `第${i}篇`, Date.now())
+    capDb.prepare('INSERT INTO facts(f) VALUES(?)').run(`已核对的合成事实是第${i}篇`)
     outs.push(capRec.card({ session: { id: 's-cap' } }))
   }
   check('前两次照常注入', outs[0].includes('第1篇') && outs[1].includes('第2篇'), outs.slice(0, 2).map((s) => s.slice(0, 40)).join(' | '))

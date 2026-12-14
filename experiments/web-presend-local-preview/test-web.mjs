@@ -11,7 +11,12 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { createRequire } from 'node:module'
 import { zstdDecompressSync } from 'node:zlib'
 
-assert.ok(process.env.WHALE_DSH_BIN && process.env.WHALE_CHROMIUM)
+const args = process.argv.slice(2)
+assert.ok(args.length === 0 || (args.length === 1 && args[0] === '--control'),
+  'Run this isolated check with --control (default package only) or no flag (explicit opt-in)')
+const controlOnly = args[0] === '--control'
+assert.ok(process.env.WHALE_DSH_BIN && process.env.WHALE_CHROMIUM,
+  'Point to the pinned RC.2 host and a local Chromium binary; the check never fetches them')
 const { chromium } = createRequire(import.meta.url)('playwright')
 const bin = resolve(process.env.WHALE_DSH_BIN)
 const experiment = fileURLToPath(new URL('./', import.meta.url))
@@ -81,11 +86,15 @@ try {
   await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
   const pkg=join(profile,'package.json')
   const body=JSON.parse(readFileSync(pkg,'utf8'))
-  body.dependencies??={}
-  body.dependencies[experimentalId]='link:'+experiment
-  body.dsh.profile.bundles.push(experimentalId)
-  writeFileSync(pkg, JSON.stringify(body,null,2)+'\n')
-  symlinkSync(experiment,join(profile,'node_modules',experimentalId),'junction')
+  assert.equal(body.dependencies?.[experimentalId], undefined)
+  assert.ok(!body.dsh.profile.bundles.includes(experimentalId))
+  if (!controlOnly) {
+    body.dependencies??={}
+    body.dependencies[experimentalId]='link:'+experiment
+    body.dsh.profile.bundles.push(experimentalId)
+    writeFileSync(pkg, JSON.stringify(body,null,2)+'\n')
+    symlinkSync(experiment,join(profile,'node_modules',experimentalId),'junction')
+  }
   writeFileSync(join(profile,'cordis.patch.yml'),
     '- id: session-log-deepseek\n  config: {enabled: false}\n- id: dsh-whale-memory\n  config: '+JSON.stringify({
       memoryCardEnabled:false, moodEnabled:false, moodChatLine:false, privateContextSessionIds:[],
@@ -105,8 +114,9 @@ try {
   browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
   page=await browser.newPage({viewport:{width:1200,height:920}})
   await page.route('**/*',route=>{
-    if(guard.test(route.request().postData()??'')) wireMatches.push('request')
-    return new URL(route.request().url()).origin===origin?route.continue():route.abort()
+    const request = route.request()
+    if (guard.test(request.url()) || guard.test(request.postData() ?? '')) wireMatches.push('request')
+    return new URL(request.url()).origin === origin ? route.continue() : route.abort()
   })
   page.on('websocket',socket=>socket.on('framesent',({payload})=>{if(guard.test(String(payload))) wireMatches.push('websocket')}))
   await page.goto(url,{waitUntil:'domcontentloaded'})
@@ -133,12 +143,27 @@ try {
     await editor().press('Enter')
     await until(()=>endCount()>before)
   }
+  async function nativeSplit() {
+    await sendNative('SYNTHETIC_NATIVE_REPLY')
+    const shaped=page.locator('[data-whale-final-body-count="2"]')
+    await shaped.waitFor({state:'visible',timeout:12000})
+    assert.deepEqual(await shaped.locator('[data-whale-final-body-part]').allTextContents(),['正常第一条','正常第二条'])
+  }
+  async function noBrowserPersistence() {
+    // Observe only a boolean in the synthetic browser. Browser storage values stay in the page.
+    const hit = await page.evaluate(source => {
+      const pattern = new RegExp(source, 'u')
+      return pattern.test(JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), document.cookie]))
+    }, guard.source)
+    assert.equal(hit, false, 'Preview data entered browser storage')
+  }
   async function preview(marker) {
     await button.click()
     await field.fill(marker+' <b>纯文本</b>\n‹分条›\n仅留在本面板')
     await panel.getByRole('button',{name:'查看预览',exact:true}).click()
     assert.deepEqual(await entries.allTextContents(),[marker+' <b>纯文本</b>','仅留在本面板'])
     assert.equal(await entries.locator('b').count(),0)
+    await noBrowserPersistence()
   }
   async function emptyPanel() {
     await button.waitFor({state:'visible',timeout:12000})
@@ -149,41 +174,51 @@ try {
     await panel.getByRole('button',{name:'取消预览',exact:true}).click()
   }
 
-  await sendNative('SYNTHETIC_SESSION_ALPHA')
-  await page.getByText('TEST_ORDINARY_RESPONSE',{exact:true}).first().waitFor({timeout:12000})
-  const afterAlpha=endCount()
-  const nativeDraft='SYNTHETIC_UNSENT_NATIVE_DRAFT'
-  await editor().fill(nativeDraft)
-  await preview('PREVIEWONLYCANCEL')
-  await field.press('Control+Enter')
-  await field.press('Meta+Enter')
-  await field.press('Enter')
-  await sleep(250)
-  await panel.getByRole('button',{name:'取消预览',exact:true}).click()
-  await emptyPanel()
-  assert.equal(endCount(),afterAlpha)
-  assert.equal(await editor().evaluate(el=>el instanceof HTMLTextAreaElement ? el.value : el.textContent),nativeDraft)
-  assert.ok(modelPayloads.every(x=>!x.includes(nativeDraft)))
-  await editor().fill('')
-  await preview('PREVIEWONLYALPHA')
-  const newSession=page.getByRole('button',{name:/^New Session$/i}).first()
-  await newSession.click({timeout:10000})
-  await emptyPanel()
-  assert.equal(await page.getByText(/PREVIEWONLYALPHA/).count(),0)
-  await sendNative('SYNTHETIC_NATIVE_REPLY')
-  const shaped=page.locator('[data-whale-final-body-count="2"]')
-  await shaped.waitFor({state:'visible',timeout:12000})
-  assert.deepEqual(await shaped.locator('[data-whale-final-body-part]').allTextContents(),['正常第一条','正常第二条'])
-  assert.ok(sessions().some(x=>x.includes('SYNTHETIC_SESSION_ALPHA')&&!x.includes('SYNTHETIC_NATIVE_REPLY')))
-  assert.ok(sessions().some(x=>x.includes('SYNTHETIC_NATIVE_REPLY')&&!x.includes('SYNTHETIC_SESSION_ALPHA')))
-  await preview('PREVIEWONLYBETA')
-  await page.reload({waitUntil:'domcontentloaded'})
-  await emptyPanel()
-  assert.equal(await page.getByText(/PREVIEWONLYBETA/).count(),0)
-  assert.ok(modelPayloads.length>=2 && modelPayloads.every(x=>!guard.test(x)))
-  assert.ok(sessions().length>=2 && sessions().every(x=>!guard.test(x)))
-  assert.deepEqual(wireMatches,[])
-  console.log('WEB_PRESEND_PREVIEW_OK: cancel and Enter are local; two real sessions do not share preview; refresh clears; no preview in wire, model, or history; normal split response unchanged')
+  if (controlOnly) {
+    await nativeSplit()
+    assert.equal(await button.count(),0)
+    assert.equal(await panel.count(),0)
+    console.log('WEB_PRESEND_PREVIEW_CONTROL_OK: default install has no preview dock and still renders a normal split reply')
+  } else {
+    await sendNative('SYNTHETIC_SESSION_ALPHA')
+    await page.getByText('TEST_ORDINARY_RESPONSE',{exact:true}).first().waitFor({timeout:12000})
+    const afterAlpha=endCount()
+    const afterAlphaCalls=modelPayloads.length
+    const nativeDraft='SYNTHETIC_UNSENT_NATIVE_DRAFT'
+    await editor().fill(nativeDraft)
+    await preview('PREVIEWONLYCANCEL')
+    await field.press('Control+Enter')
+    await field.press('Meta+Enter')
+    await field.press('Enter')
+    await sleep(250)
+    await panel.getByRole('button',{name:'取消预览',exact:true}).click()
+    await emptyPanel()
+    assert.equal(endCount(),afterAlpha)
+    assert.equal(modelPayloads.length,afterAlphaCalls)
+    assert.equal(await editor().evaluate(el=>el instanceof HTMLTextAreaElement ? el.value : el.textContent),nativeDraft)
+    assert.ok(modelPayloads.every(x=>!x.includes(nativeDraft)))
+    await editor().fill('')
+    await preview('PREVIEWONLYALPHA')
+    const newSession=page.getByRole('button',{name:/^New Session$/i}).first()
+    await newSession.click({timeout:10000})
+    await emptyPanel()
+    assert.equal(await page.getByText(/PREVIEWONLYALPHA/).count(),0)
+    assert.equal(modelPayloads.length,afterAlphaCalls)
+    await nativeSplit()
+    const afterNativeCalls=modelPayloads.length
+    assert.ok(sessions().some(x=>x.includes('SYNTHETIC_SESSION_ALPHA')&&!x.includes('SYNTHETIC_NATIVE_REPLY')))
+    assert.ok(sessions().some(x=>x.includes('SYNTHETIC_NATIVE_REPLY')&&!x.includes('SYNTHETIC_SESSION_ALPHA')))
+    await preview('PREVIEWONLYBETA')
+    await page.reload({waitUntil:'domcontentloaded'})
+    await emptyPanel()
+    assert.equal(await page.getByText(/PREVIEWONLYBETA/).count(),0)
+    await noBrowserPersistence()
+    assert.equal(modelPayloads.length,afterNativeCalls)
+    assert.ok(modelPayloads.length>=2 && modelPayloads.every(x=>!guard.test(x)))
+    assert.ok(sessions().length>=2 && sessions().every(x=>!guard.test(x)))
+    assert.deepEqual(wireMatches,[])
+    console.log('WEB_PRESEND_PREVIEW_OK: cancel and Enter are local; two real sessions do not share preview; refresh clears; no preview in wire, model, history, or browser storage; normal split response unchanged')
+  }
 } catch (error) {
   const scrub = text=>text.replace(/(?:token|key)=[^&\s]+/gi,'[redacted]').slice(0,5000)
   console.error(scrub(String(error?.stack ?? error)))

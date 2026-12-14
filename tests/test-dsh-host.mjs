@@ -133,7 +133,7 @@ try {
       '- id: dsh-whale-memory', '  config:', '    memoryCardEnabled: ' + card,
       ...(project ? ['    workspaceRoot: ' + JSON.stringify(cwd), '    memoryCardAudience: profile'] : []),
       '    privateHandover: OWNER_HANDOVER_FIXTURE_NEVER_LEAK',
-      '    moodEnabled: false', '    backup: { enabled: false }', '    diary: { enabled: false }',
+      '    moodEnabled: false', '    backup: { enabled: false }', '    diary: { enabled: ' + (project && card) + ' }',
       '    night: { enabled: false }', '    archive: { enabled: false, notify: false }', '',
     ].join('\n'))
     const memoryDir=join(profile,'whale-memory'), dbPath=join(memoryDir,'memory.db')
@@ -141,7 +141,8 @@ try {
       const db=openMemory({memoryDir,dbPath,config:{},space:()=> 'default'})
       writeFileSync(join(memoryDir,'PREFERENCE.md'), 'PRIVATE_PROFILE_FIXTURE_NEVER_INJECT')
       try {
-        db.prepare('INSERT INTO diary(day,text,created_at) VALUES(?,?,?)').run('2026-01-01','SYNTHETIC_CARD_ONLY_'+name,1)
+        db.prepare('INSERT INTO facts (f, space) VALUES (?, ?)').run('SYNTHETIC_CARD_ONLY_'+name,'default')
+        db.prepare('INSERT INTO scoped_diary(space,day,text,created_at) VALUES(?,?,?,?)').run('default','2026-01-01','PRIVATE_DIARY_FIXTURE',1)
       } finally { db.close() }
     }
     const prompt=project ? 'PROJECT_CHECK_CI '+name : 'FRESH_PROFILE_CI'
@@ -178,7 +179,7 @@ try {
     for (const payload of requests) {
       const wire=JSON.stringify(payload)
       assert.match(wire,/工作文件导航/,name)
-      assert.doesNotMatch(wire,/LEGACY_PROFILE_MUST_NOT_APPEAR|PRIVATE_PROFILE_FIXTURE_NEVER_INJECT|OWNER_HANDOVER_FIXTURE_NEVER_LEAK|米鱼|Miyu/,name)
+      assert.doesNotMatch(wire,/LEGACY_PROFILE_MUST_NOT_APPEAR|PRIVATE_PROFILE_FIXTURE_NEVER_INJECT|OWNER_HANDOVER_FIXTURE_NEVER_LEAK|PRIVATE_DIARY_FIXTURE|米鱼|Miyu/,name)
       assert.ok(!payload.tools?.some((t) => t.name === 'drop_by_at'),'fresh profile must not advertise a wake tool')
       assert.equal(wire.includes('SYNTHETIC_CARD_ONLY_'),card && project,name+' dynamic card visibility')
       if (!project) assert.match(wire,/未配置工作区资料/,name)

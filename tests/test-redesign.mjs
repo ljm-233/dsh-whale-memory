@@ -510,3 +510,38 @@ test('timeline cannot use a caller-supplied session filter to reveal another roo
     assert.deepEqual(tool.execute({session:'other'},{}).items,[])
   } finally { db.close() }
 })
+
+test('memory cards never contain diary text, even for approved sessions', (t) => {
+  const profileDir = fixture(t), memoryDir = join(profileDir, 'whale-memory')
+  mkdirSync(memoryDir)
+  const db = dbAt(memoryDir)
+  try {
+    db.prepare('INSERT INTO diary(day,text,created_at) VALUES(?,?,?)').run('2026-01-01','LEGACY_DIARY_MARKER',1)
+    db.prepare('INSERT INTO facts(f,space) VALUES(?,?)').run('PROFILE_CARD_MARKER','default')
+    const config = { memoryCardEnabled: true, memoryCardAudience: 'profile', diary: {enabled: true}, privateContextSessionIds: ['approved'] }
+    const cfg = createConfigView({config, profileDir})
+    cfg.initDiaryStore(db, 'fixture-instance')
+    db.prepare('INSERT INTO scoped_diary(space,day,text,created_at) VALUES(?,?,?,?)').run('default','2026-01-01','SCOPED_DIARY_MARKER',1)
+    db.prepare('INSERT INTO diary_source_scope VALUES(?,?)').run('2026-01-01',cfg.diaryApproval())
+    const contexts = []
+    installPromptLayer({
+      inject: (_, setup) => setup({ effect: run => run(), systemPrompt: {
+        section: () => {}, context: item => contexts.push(item),
+      } }),
+    }, {db, memoryDir, bumpStat: () => {}, cfg})
+    const render = id => contexts.find(c => c.order === 940).text({agent: {session: {id, turnId: 'same-turn'}}})
+    const approved = render('approved')
+    assert.match(approved, /PROFILE_CARD_MARKER/)
+    assert.doesNotMatch(approved, /DIARY_MARKER/)
+    assert.match(render('guest'), /PROFILE_CARD_MARKER/)
+    assert.doesNotMatch(render('guest'), /DIARY_MARKER/)
+    config.privateContextSessionIds = []
+    assert.doesNotMatch(render('approved'), /DIARY_MARKER/)
+    config.privateContextSessionIds = ['approved']
+    config.diary.enabled = false
+    assert.doesNotMatch(render('approved'), /DIARY_MARKER/)
+    config.diary.enabled = true
+    config.space = 'alternate'
+    assert.doesNotMatch(render('approved'), /DIARY_MARKER/)
+  } finally { db.close() }
+})
