@@ -72,10 +72,16 @@ export function previewVolumes(input, { month, style } = {}) {
   if (!entries.length) return invalid('no-explicit-dates')
   // Cover the entire source with disjoint, contiguous byte ranges in original order.
   const segments = []
-  if (entries[0].start) segments.push({ start: 0, end: entries[0].start, destination: 'keep' })
+  const undatedRanges = []
+  if (entries[0].start) {
+    const preamble = { start: 0, end: entries[0].start }
+    segments.push({ ...preamble, destination: 'keep' })
+    undatedRanges.push({ ...preamble, kind: 'preamble' })
+  }
   for (let i = 0; i < entries.length; i++) {
     const { start, date } = entries[i]
     const end = entries[i + 1]?.start ?? input.length
+    if (date === null) undatedRanges.push({ start, end, kind: 'section' })
     const destination = date === null || date.slice(0, 7) === month ? 'keep' : date.slice(0, 7)
     const prev = segments.at(-1)
     if (prev?.destination === destination) prev.end = end
@@ -86,5 +92,6 @@ export function previewVolumes(input, { month, style } = {}) {
     sourceBytes: input.length,
     sourceSha256: createHash('sha256').update(input).digest('hex'),
     segments,
+    undatedRanges,
   }
 }

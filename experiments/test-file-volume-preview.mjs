@@ -24,7 +24,14 @@ function verify(input, options, expected) {
   assert.equal(result.segments.length, expected.length)
   assert.deepEqual(Buffer.concat(restored), input)
   assert.deepEqual(previewVolumes(input, options), result, 'repeat preview yields identical plan')
-  assert.ok(!Object.values(result).some(v => typeof v === 'string' && v.includes('合成')))
+  assert.ok(!JSON.stringify(result).includes('合成'), 'the plan does not expose source text')
+  let lastUndatedEnd = 0
+  for (const { start, end, kind } of result.undatedRanges) {
+    assert.ok(start >= lastUndatedEnd && end > start)
+    assert.ok(result.segments.some(part => part.destination === 'keep' && start >= part.start && end <= part.end))
+    assert.ok(kind === 'preamble' ? start === 0 : kind === 'section')
+    lastUndatedEnd = end
+  }
   return result
 }
 
@@ -96,6 +103,42 @@ test('keeps explicit undated sections between months and at EOF in the main file
     ['keep', '# 长期留在主卷\r\n末尾没有换行'],
   ]
   verify(Buffer.from(parts.map(x => x[1]).join('')), { month: '2026-12', style: 'heading' }, parts)
+})
+
+test('reports undated ranges separately from merged keep segments without splitting a cross-midnight section', () => {
+  const preamble = '# 合成🫧日记\r\n说明\r\n'
+  const november = '## 2026-11-30 夜\r\n到 2026-12-01 凌晨才写完。\r\n### 合成附记\r\n'
+  const undated = '## 合成未注明日期\r\n仍留主卷。\r\n'
+  const december = '## 2026-12-01 合成条目\r\n今天的正文。\r\n'
+  const footer = '# 合成归档指引\r\n末尾没有换行🫧'
+  const input = Buffer.from(preamble + november + undated + december + footer)
+  const result = verify(input, { month: '2026-12', style: 'heading' }, [
+    ['keep', preamble],
+    ['2026-11', november],
+    ['keep', undated + december + footer],
+  ])
+  const n = Buffer.byteLength
+  assert.deepEqual(result.undatedRanges, [
+    { start: 0, end: n(preamble), kind: 'preamble' },
+    { start: n(preamble + november), end: n(preamble + november + undated), kind: 'section' },
+    { start: n(preamble + november + undated + december), end: input.length, kind: 'section' },
+  ])
+})
+
+test('bullet-ledger preview separates only the explicit undated footer and returns no guessed ranges for ambiguity', () => {
+  const november = '- 2026-11-30 合成条目\n  备注提到 2026-12-01\n'
+  const december = '- 2026-12-01 合成结果\n'
+  const footer = '# 合成归档指引\n早期记录另卷保存'
+  const options = { month: '2026-12', style: 'bullet' }
+  const input = Buffer.from(november + december + footer)
+  const result = verify(input, options, [['2026-11', november], ['keep', december + footer]])
+  assert.deepEqual(result.undatedRanges, [
+    { start: Buffer.byteLength(november + december), end: input.length, kind: 'section' },
+  ])
+  assert.deepEqual(verify(Buffer.from(december), options, [['keep', december]]).undatedRanges, [])
+  assert.deepEqual(previewVolumes(Buffer.from(november + '- 未标日期的合成条目\n' + december), options), {
+    status: 'unavailable', reason: 'undated-peer-item',
+  })
 })
 
 test('undated sections do not reset date order, and unclear peer bullets yield no plan', () => {
