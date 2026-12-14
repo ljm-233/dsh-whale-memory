@@ -31,11 +31,15 @@ export const PACKAGES = [
 /** 安装脚本会复制过去的顶层条目；其余文件不参与比对。 */
 const TOP_FILES = ['client.js', 'cordis.patch.yml', 'package.json', 'README.md', 'LICENSE', 'NOTICE']
 
+/** Keep developer backup artifacts out of both local installs and comparisons. */
+export const isSourceBackup = name => /\.bak(?:[-.]|$)/iu.test(name)
+
 function walk(dir) {
   const out = []
   let entries = []
   try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return out }
   for (const e of entries) {
+    if (isSourceBackup(e.name)) continue
     const full = join(dir, e.name)
     if (e.isDirectory()) out.push(...walk(full))
     else if (e.isFile()) out.push(full)
