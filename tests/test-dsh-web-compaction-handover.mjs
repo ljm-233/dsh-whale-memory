@@ -88,6 +88,20 @@ try{
    return r.ok?(await r.json().catch(()=>null)):null
  })
  await until(async()=>Boolean((await status())?.context))
+ // Check the CLI against this actual authenticated host; fixtures only, no cookies printed.
+ const verifyScript=join(repo,'scripts','verify-endpoints.mjs')
+ const verifyEnv={...env,WHALE_VERIFY_PORT:String(port),WHALE_VERIFY_COOKIE:''}
+ const runVerify=env=>promisify(execFile)(process.execPath,[verifyScript],{env,cwd,timeout:15000})
+ await assert.rejects(runVerify(verifyEnv), error=>{
+   assert.equal(error.code,2)
+   assert.equal((error.stdout.match(/端点功能未验证/g)??[]).length,3)
+   return true
+ })
+ const ownerCookies=(await page.context().cookies(origin)).map(({name,value})=>name+'='+value).join('; ')
+ assert.ok(ownerCookies.length>0)
+ const ownerVerify=await runVerify({...verifyEnv,WHALE_VERIFY_COOKIE:ownerCookies})
+ assert.match(ownerVerify.stdout,/运行中的插件已响应/)
+ console.log('VERIFY_WEB_AUTH_OK: anonymous 401 incomplete, owner selfcheck and all three endpoints pass')
  const editor=page.locator('[contenteditable=true],textarea').filter({visible:true}).last()
  await editor.fill('WEB_RECALL_SETUP',{timeout:8000})
  await editor.press('Enter')
