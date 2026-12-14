@@ -28,10 +28,10 @@ say "── 3/3 测试 ──"
 pass=0; bad=0; skipped=0
 for t in tests/test-*.mjs; do
   name=${t##*/}
-  case "$name" in
+  case "${name}" in
     test-dsh-host.mjs|test-dsh-turn-durability.mjs|test-dsh-web-compaction-handover.mjs)
       if [ -z "${WHALE_DSH_BIN:-}" ]; then
-        say "  SKIP $name（缺 WHALE_DSH_BIN）"
+        say "  SKIP ${name}（缺 WHALE_DSH_BIN）"
         skipped=$((skipped+1))
         continue
       fi
@@ -40,7 +40,7 @@ for t in tests/test-*.mjs; do
   if node "$t" >/dev/null 2>&1; then
     pass=$((pass+1))
   else
-    say "  FAIL $name"
+    say "  FAIL ${name}"
     bad=$((bad+1))
   fi
 done
