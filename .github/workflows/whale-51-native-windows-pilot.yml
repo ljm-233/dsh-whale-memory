@@ -1,0 +1,116 @@
+name: "Whale #51 native Windows preflight only"
+
+on:
+  push:
+    branches:
+      - 'pilot/whale-51-win-node-pin-20261216'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-diary:
+    name: Optional native Windows staging preflight
+    if: >-
+      github.repository == 'ljm-233/dsh-whale-memory' &&
+      github.event.created && !github.event.deleted && github.run_attempt == '1' &&
+      github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      # The bootstrap is directly executed; it must match its reviewed bytes.
+      # The actual fixture is staged from raw Git objects, not the checkout.
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: '${{ github.sha }}'
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          architecture: 'x64'
+          package-manager-cache: false
+      - name: Verify only Git, staged bytes and fixture pin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Write-Stage {
+            param([ValidateSet('pwsh-platform','bootstrap-path','bootstrap-pin','node-path','node-version','node-start','node-proof')][string]$Stage,
+                  [ValidateSet('PASS','FAIL')][string]$Status)
+            Write-Output ('{"stage":"' + $Stage + '","status":"' + $Status + '"}')
+          }
+          $check = 'pwsh-platform'
+          try {
+            if (-not $IsWindows -or $PSVersionTable.PSVersion.Major -lt 7) { throw 'preflight' }
+            Write-Stage $check 'PASS'
+            $check = 'bootstrap-path'
+            $base = Get-Item -LiteralPath $env:GITHUB_WORKSPACE -ErrorAction Stop
+            $github = Get-Item -LiteralPath (Join-Path $base.FullName '.github') -ErrorAction Stop
+            $side = Get-Item -LiteralPath (Join-Path $github.FullName 'whale-51-pilot') -ErrorAction Stop
+            foreach ($dir in @($base,$github,$side)) {
+              if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+            }
+            $stage = Get-Item -LiteralPath (Join-Path $side.FullName 'stage-exact-pilot.mjs') -ErrorAction Stop
+            if ($stage.PSIsContainer -or ($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $stage.Length -gt 32768) { throw 'preflight' }
+            Write-Stage $check 'PASS'
+            $check = 'bootstrap-pin'
+            if ((Get-FileHash -LiteralPath $stage.FullName -Algorithm SHA256).Hash -ine
+                'b72f770bdec60ddd79df468ab7313598401b28cedbaa12dfdd1bbf22a4216322') { throw 'preflight' }
+            Write-Stage $check 'PASS'
+            $check = 'node-path'
+            if ($env:RUNNER_TOOL_CACHE -notmatch '^[A-Za-z]:[\\/]') { throw 'preflight' }
+            $cachePath = $env:RUNNER_TOOL_CACHE.TrimEnd([char[]]@([char]92,[char]47))
+            $normalized = [IO.Path]::GetFullPath($cachePath)
+            if (-not [string]::Equals($cachePath, $normalized, [StringComparison]::OrdinalIgnoreCase) -or
+                [string]::Equals($normalized, [IO.Path]::GetPathRoot($normalized), [StringComparison]::OrdinalIgnoreCase)) { throw 'preflight' }
+            $tool = Get-Item -LiteralPath $normalized -ErrorAction Stop
+            for ($ancestor = $tool; $null -ne $ancestor; $ancestor = $ancestor.Parent) {
+              if (-not $ancestor.PSIsContainer -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+            }
+            foreach ($part in @('node','24.24.0','x64')) {
+              if (-not $tool.PSIsContainer -or ($tool.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+              $tool = Get-Item -LiteralPath (Join-Path $tool.FullName $part) -ErrorAction Stop
+            }
+            if (-not $tool.PSIsContainer -or ($tool.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+            $complete = Get-Item -LiteralPath (Join-Path $tool.Parent.FullName 'x64.complete') -ErrorAction Stop
+            if ($complete.PSIsContainer -or ($complete.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+            $exe = Get-Item -LiteralPath (Join-Path $tool.FullName 'node.exe') -ErrorAction Stop
+            if ($exe.PSIsContainer -or ($exe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $exe.Length -lt 1) { throw 'preflight' }
+            $node = $exe.FullName
+            Write-Stage $check 'PASS'
+            $check = 'node-version'
+            $version = @(& $node -p 'process.version + ":" + process.platform + ":" + process.arch' 2>$null)
+            if ($LASTEXITCODE -ne 0 -or $version.Count -ne 1 -or $version[0] -cne 'v24.24.0:win32:x64') { throw 'preflight' }
+            Write-Stage $check 'PASS'
+            $check = 'node-start'
+            # Node exit 1 is an expected sanitized denial, not a terminating
+            # PowerShell error. stderr and non-proof output are never relayed.
+            $PSNativeCommandUseErrorActionPreference = $false
+            $proof = @(& $node $stage.FullName '--run-preflight-only' 2>$null)
+            $code = $LASTEXITCODE
+            if ($proof.Count -eq 0) { throw 'preflight' }
+            $check = 'node-proof'
+            $expected = @('runtime-scope','checkout-scope','temp-scope','git-version','git-config',
+                          'git-head','git-list','catalog-pin','git-blobs','driver-pin','stage-write','fixture-pin','complete')
+            if ($proof.Count -gt $expected.Count) { throw 'preflight' }
+            for ($i = 0; $i -lt $proof.Count; $i++) {
+              $label = '{"stage":"' + $expected[$i] + '","status":"'
+              $pass = $label + 'PASS"}'
+              $fail = $label + 'FAIL"}'
+              if ($i -lt ($proof.Count - 1) -and $proof[$i] -cne $pass) { throw 'preflight' }
+              if ($i -eq ($proof.Count - 1)) {
+                if ($code -eq 0 -and ($proof.Count -ne $expected.Count -or $proof[$i] -cne $pass)) { throw 'preflight' }
+                if ($code -ne 0 -and ($code -ne 1 -or $proof[$i] -cne $fail)) { throw 'preflight' }
+              }
+            }
+          } catch {
+            Write-Stage $check 'FAIL'
+            exit 1
+          }
+          Write-Output $proof
+          exit $code
