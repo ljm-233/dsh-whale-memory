@@ -85,7 +85,7 @@ test('verify.sh reports missing DSH explicitly and still fails when configured t
       writeFileSync(join(root, 'lib', 'index.mjs'), 'export {}\n')
       writeFileSync(join(root, 'tests', 'test-unit.mjs'), '')
       for (const name of ['host', 'turn-durability', 'web-compaction-handover', 'web-diary-revocation']) {
-        writeFileSync(join(root, 'tests', 'test-dsh-' + name + '.mjs'), 'process.exit(1)\n')
+        writeFileSync(join(root, 'tests', 'test-dsh-' + name + '.mjs'), "console.error('private-test-stderr-canary'); process.exit(1)\n")
       }
       await withServer((req, res) => reply(res, 200, success[req.url.split('/').at(-1)]), async port => {
         const env = { WHALE_VERIFY_PORT: port }
@@ -93,11 +93,13 @@ test('verify.sh reports missing DSH explicitly and still fails when configured t
         assert.equal(missing.code, 2, missing.text)
         assert.match(missing.text, /1 通过 \/ 0 失败 \/ 4 未运行/)
         assert.match(missing.text, /SKIP test-dsh-web-diary-revocation\.mjs/)
-        assert.doesNotMatch(missing.text, /所有检查通过/)
+        assert.doesNotMatch(missing.text, /所有检查通过|Playwright/)
         const configured = await run('bash', [verify], { ...env, WHALE_DSH_BIN: '/synthetic' })
         assert.equal(configured.code, 1, configured.text)
         assert.match(configured.text, /1 通过 \/ 4 失败 \/ 0 未运行/)
         assert.match(configured.text, /FAIL test-dsh-web-diary-revocation\.mjs/)
+        assert.equal((configured.text.match(/Playwright、Chromium 和 NODE_PATH/g) ?? []).length, 2)
+        assert.doesNotMatch(configured.text, /private-test-stderr-canary/)
         writeFileSync(join(root, 'tests', 'test-unit.mjs'), 'process.exit(1)\n')
         const mixed = await run('bash', [verify], env)
         assert.equal(mixed.code, 1, mixed.text)

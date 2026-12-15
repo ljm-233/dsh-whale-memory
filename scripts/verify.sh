@@ -41,6 +41,11 @@ for t in tests/test-*.mjs; do
     pass=$((pass+1))
   else
     say "  FAIL ${name}"
+    case "${name}" in
+      test-dsh-web-compaction-handover.mjs|test-dsh-web-diary-revocation.mjs)
+        say "    若测试浏览器未准备，请按 INSTALL.md 核对测试用 Playwright、Chromium 和 NODE_PATH。"
+        ;;
+    esac
     bad=$((bad+1))
   fi
 done
