@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { previewVolumes } from './file-volume-preview.mjs'
+import './test-file-volume-preview-example.mjs'
 
 function verify(input, options, expected) {
   const result = previewVolumes(input, options)
@@ -233,4 +234,22 @@ test('invalid explicit archive-pointer layouts return no partial plan', () => {
   assert.deepEqual(previewVolumes(Buffer.from(prefix + '合成'), { ...pointerOptions, keepArchivePointer: 'true' }), {
     status: 'unavailable', reason: 'select-keep-archive-pointer',
   })
+})
+
+
+test('does not archive an unrecognized Setext peer heading with a dated entry', () => {
+  const options = { month: '2026-12', style: 'heading' }
+  for (const underline of ['---', '===']) {
+    for (const eol of ['\n', '\r\n']) {
+      const old = ['## 2026-11-30 旧事项', '旧事项正文', ''].join(eol)
+      const undated = ['不能并入旧卷的小节', underline, '独立正文'].join(eol)
+      const input = Buffer.from(old + undated + eol + '## 2026-12-01 新事项')
+      assert.deepEqual(previewVolumes(input, options),
+        { status: 'unavailable', reason: 'unsupported-markdown' })
+    }
+  }
+  const separator = Buffer.from('## 2026-11-30 旧事项\n旧事项正文\n\n---\n## 2026-12-01 新事项')
+  assert.equal(previewVolumes(separator, options).status, 'preview')
+  const fenced = Buffer.from('## 2026-11-30 旧事项\n~~~md\n合成标题\n---\n~~~\n## 2026-12-01 新事项')
+  assert.equal(previewVolumes(fenced, options).status, 'preview')
 })

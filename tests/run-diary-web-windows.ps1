@@ -32,10 +32,10 @@ $modules = Join-Path $root 'node_modules'
 $pwCli = Join-Path $modules 'playwright/cli.js'
 $dshBin = Join-Path $modules '@deepseek-ai/dsh/lib/bin.js'
 $chromium = Join-Path $root 'chromium'
-$home = Join-Path $root 'isolated-home'
+$fixtureHome = Join-Path $root 'isolated-home'
 $scratch = Join-Path $root 'isolated-temp'
-$roaming = Join-Path $home 'AppData/Roaming'
-$local = Join-Path $home 'AppData/Local'
+$roaming = Join-Path $fixtureHome 'AppData/Roaming'
+$local = Join-Path $fixtureHome 'AppData/Local'
 $userNpm = Join-Path $root 'empty-user.npmrc'
 $globalNpm = Join-Path $root 'empty-global.npmrc'
 $npmCache = Join-Path $root 'npm-cache'
@@ -55,7 +55,7 @@ if ($Phase -eq 'Install') {
     throw 'The pinned host or browser is missing. No download will be attempted during Verify.'
   }
 }
-foreach ($dir in @($home,$scratch,$roaming,$local)) {
+foreach ($dir in @($fixtureHome,$scratch,$roaming,$local)) {
   [void][IO.Directory]::CreateDirectory($dir)
 }
 
@@ -72,8 +72,8 @@ function Invoke-FixtureNode([string[]]$CommandArgs, [string]$WorkingDirectory) {
     $value = [Environment]::GetEnvironmentVariable($name)
     if ($value) { $info.Environment[$name] = $value }
   }
-  $info.Environment['HOME'] = $home
-  $info.Environment['USERPROFILE'] = $home
+  $info.Environment['HOME'] = $fixtureHome
+  $info.Environment['USERPROFILE'] = $fixtureHome
   $info.Environment['APPDATA'] = $roaming
   $info.Environment['LOCALAPPDATA'] = $local
   $info.Environment['TEMP'] = $scratch

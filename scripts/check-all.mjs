@@ -14,7 +14,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const steps = [
   ['共用工具副本', ['node', [join(root, 'scripts', 'sync-shared.mjs'), '--check']]],
   // 装进 profile 的那份和仓库一致吗：不一致说明改了没同步，重启也不会生效。
-  ['安装副本一致', ['node', [join(root, 'scripts', 'verify-install.mjs')]]],
+  ['安装副本一致', ['node', [join(root, 'scripts', 'verify-install.mjs'), '--json']], 'install'],
   ['未定义名字', ['node', [join(root, 'scripts', 'lint-undefined.mjs')]], true],
   ['主插件 语法+用例', ['node', [join(root, 'lib', 'index.mjs')]]],
   ['主插件 selfcheck', ['node', [join(root, 'tests', 'test-selfcheck.mjs')]]],
@@ -34,15 +34,27 @@ const steps = [
 ]
 
 let failed = 0
+let skipped = 0
 for (const [label, command, soft] of steps) {
   const [cmd, args] = command
   // lib/index.mjs 只是 import 一遍，确认能加载
   const realArgs = args[0].endsWith('lib/index.mjs') ? ['--input-type=module', '-e', `await import(${JSON.stringify(args[0])})`] : args
   const result = spawnSync(cmd, realArgs, { cwd: root, encoding: 'utf8' })
-  const ok = result.status === 0
+  let ok = result.status === 0
+  if (soft === 'install') {
+    let report
+    try { report = JSON.parse(result.stdout) } catch {}
+    if (ok && report?.skipped === true) {
+      console.log(`SKIP ${label}（未找到默认 profile，安装副本未验证）`)
+      skipped += 1
+      continue
+    }
+    ok = ok && report?.ok === true && report?.skipped === false
+  }
   // 软步骤：缺工具时跳过，不算失败
   if (!ok && soft === true && `${result.stdout ?? ''}${result.stderr ?? ''}`.includes('SKIP')) {
     console.log(`SKIP ${label}`)
+    skipped += 1
     continue
   }
   if (!ok) failed += 1
@@ -53,5 +65,7 @@ for (const [label, command, soft] of steps) {
   }
 }
 
-console.log(failed === 0 ? '\n全部通过' : `\n${failed} 项失败`)
+if (failed > 0) console.log(`\n${failed} 项失败`)
+else if (skipped > 0) console.log(`\n已运行的检查通过，${skipped} 项未验证`)
+else console.log('\n全部通过')
 process.exit(failed === 0 ? 0 : 1)

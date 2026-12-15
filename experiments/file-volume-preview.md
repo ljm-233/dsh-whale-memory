@@ -9,6 +9,8 @@
 本预演只用于明确选中的一种账本格式，不自动把共读本当作已完成事项归档。
 不支持把 `---` 本身当日期，也不混用两种日期格式。围栏代码块内的日期不算条目；
 遇到日期无效、乱序、超限、无法识别的 Markdown 则停止，不返回部分计划。
+已有日期后若遇到用 `---` 或 `===` 紧贴上一行文本的 Setext 标题，拒绝猜测分卷；
+请用独立的 `#`／`##` 标题。空行后的普通分隔线和围栏内的示例不受影响。
 
 返回的是原始字节范围，不是正文。分卷计划的 `segments` 字段结构不变；
 `undatedRanges` 单独列出前言（`preamble`）和由无日期标题开始的独立段（`section`）。
@@ -40,3 +42,17 @@
 1. 在独立检出运行 `node --test experiments/test-file-volume-preview.mjs`，仅使用临时合成文件。
 2. 核对跨月、无日期段及混合格式；核对源文件和既有月卷逐字节不变、目录无新增文件。
 3. Windows 单独跑同一命令。任何实机试读只使用明确提供的副本，不传账本或共读本正文，不往现役目录写入。
+
+### 从源码试跑合成样例（仅示例）
+
+```sh
+node experiments/file-volume-preview-example.mjs --fixture cross-month --month 2026-12 --style heading
+node experiments/file-volume-preview-example.mjs --fixture terminal-pointer --month 2026-12 --style heading --keep-archive-pointer
+node --test experiments/test-file-volume-preview-example.mjs
+```
+
+样例可选 `cross-month`、`bullet-ledger`、`terminal-pointer` 和故意混用格式的
+`mixed-markers`。必须手选月份和顶格格式；指针有额外的显式开关。这不是待处理文件列表：
+不接受文件名、URL、正文或从标准输入读数据，不读取账本或共读本。成功只向标准输出写出
+JSON 计数和 UTF-8 半开字节范围，不输出正文、文件路径或文件指纹；参数错误退出码 2，
+无法生成完整计划退出码 3，两种错误均不输出部分计划。它不注册插件命令，也不随默认包发布。

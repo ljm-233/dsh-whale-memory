@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFile,spawn} from 'node:child_process'
 import {createServer} from 'node:http'
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
@@ -22,6 +22,9 @@ mkdirSync(cwd,{recursive:true})
 // file-view permission can be tested without broadening it.
 const catalogRoot=join(cwd,'已登记的工作资料 #100%')
 mkdirSync(join(catalogRoot,'db'),{recursive:true})
+const useRootAlias=process.env.WHALE_TEST_HANDOVER_ROOT_ALIAS==='1'
+const aliasName='登记目录入口 #100%'
+const configuredRoot=useRootAlias?join(cwd,aliasName):catalogRoot
 const seen=[]
 const inlineInput='WEB_INLINE_CODE_SPLIT'
 const continuityInput='只查看登记 INDEX 的下一步编号，再报告结果。'
@@ -62,6 +65,7 @@ const listen=(srv)=>new Promise((ok,fail)=>{srv.once('error',fail);srv.listen(0,
 const until=async(fn)=>{for(let i=0;i<80;i++){const r=await fn();if(r)return r;await sleep(200)}throw new Error('isolated readiness timeout')}
 let browser,page,child,shutdown
 try{
+ if(useRootAlias) symlinkSync(catalogRoot,configuredRoot,process.platform==='win32'?'junction':'dir')
  await listen(mock)
  const relay='http://127.0.0.1:'+mock.address().port
  const env={HOME:home,PATH:process.env.PATH,LANG:'C.UTF-8',TERM:'dumb',TZ:'UTC',DSH_HOME:dshHome,
@@ -77,7 +81,7 @@ try{
  writeFileSync(join(cwd,'INDEX.md'),'WORKSPACE_COPY_DO_NOT_READ\n')
  mkdirSync(join(cwd,'db'));writeFileSync(join(cwd,'db','HANDOVER.md'),'HANDOVER_NAV_CHECK_ONLY\n')
  const config={memoryCardEnabled:false,moodEnabled:false,moodChatLine:false,privateContextSessionIds:[],
-  compactionHandoverEnabled:true,compactionHandoverSessionIds:[],compactionHandoverRoot:catalogRoot,
+  compactionHandoverEnabled:true,compactionHandoverSessionIds:[],compactionHandoverRoot:configuredRoot,
   compactionHandoverCatalog:[{role:'guide',path:'INDEX.md'},{role:'handover',path:'db/HANDOVER.md',section:'当前状态'}],
   archive:{enabled:false,notify:false},night:{enabled:false},diary:{enabled:false},backup:{enabled:false}}
  const patch=extra=>writeFileSync(join(profile,'cordis.patch.yml'),
@@ -130,14 +134,14 @@ try{
  await editor.fill('WEB_RECALL_SETUP',{timeout:8000})
  await editor.press('Enter')
  await page.getByText('DSH_MOCK_OK',{exact:true}).first().waitFor({timeout:16000})
- const locator=()=> {
+ const locator=(marker='WEB_RECALL_SETUP')=> {
    const sr=join(dshHome,'sessions')
    if(!existsSync(sr))return
    const files=readdirSync(sr,{recursive:true,withFileTypes:true}).filter(x=>x.isFile()&&x.name==='session.v4.jsonl.zstd')
    for(const f of files){
       const rows=zstdDecompressSync(readFileSync(join(f.parentPath,f.name)),{maxOutputLength:4_000_000})
         .toString().trim().split('\n').map(JSON.parse)
-      if(rows.some(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data?.content?.some(x=>x.text==='WEB_RECALL_SETUP')))
+      if(rows.some(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data?.content?.some(x=>x.text===marker)))
         return {sid:rows[0].id,events:rows}
    }
  }
@@ -146,10 +150,17 @@ try{
  const receiptPane=page.getByRole('complementary',{name:'工作文件读取诊断'})
  const receiptPath='/dsh-whale-memory/work-file-receipt?session='
  const receiptOf=session=>page.evaluate(async url=>(await fetch(url)).json(),receiptPath+session)
- const registeredRoot=JSON.stringify(realpathSync.native(catalogRoot)).slice(1,-1)
+ const encodePath=path=>JSON.stringify(path).slice(1,-1)
+ const registeredRoot=encodePath(realpathSync.native(catalogRoot))
+ const canonicalParentAlias=join(realpathSync.native(cwd),aliasName)
+ const configuredAliases=useRootAlias?[...new Set([configuredRoot,canonicalParentAlias])].map(encodePath):[]
+ const receiptPaths=[registeredRoot,...configuredAliases]
  const workspaceCopies=[join(cwd,'INDEX.md'),join(cwd,'db','HANDOVER.md')]
  const assertNoWorkspaceCopy=text=>workspaceCopies.forEach(path=>assert.ok(!text.includes(path),'must not resolve to workspace copy'))
- const assertNoReceiptPath=(value,explanation)=>assert.ok(!JSON.stringify(value).includes(registeredRoot),explanation)
+ const assertNoReceiptPath=(value,explanation)=>{
+   const wire=JSON.stringify(value)
+   assert.ok(receiptPaths.every(path=>!wire.includes(path)),explanation)
+ }
  const reminderStatus=session=>page.evaluate(async id=>{
   const r=await fetch('/dsh-whale-memory/handover-reminder?session='+encodeURIComponent(id))
   return r.ok?await r.json():{http:r.status}
@@ -172,7 +183,25 @@ try{
    assert.match(denied.data.text,/没有获准/)
    assert.equal(seen.length,before)
  }
- patch({compactionHandoverSessionIds:[sid]})
+ const conversation=id=>page.locator('[data-conversation-session="'+id+'"]:visible').first()
+ const selectSession=async id=>{
+   await page.locator('[data-row-key="session:'+id+'"]:visible').first().click({timeout:8000})
+   await conversation(id).waitFor({state:'visible',timeout:8000})
+ }
+ const otherSetup='WEB_RECEIPT_OTHER_SESSION'
+ await page.getByRole('button',{name:/^New Session$/i}).first().click({timeout:8000})
+ await conversation(sid).waitFor({state:'hidden',timeout:8000})
+ await editor.fill(otherSetup);await editor.press('Enter')
+ const {sid:otherSid}=await until(()=>{
+   const loaded=locator(otherSetup)
+   return loaded?.events.some(event=>event.type==='turn/end')?loaded:null
+ })
+ assert.notEqual(otherSid,sid,'the Web view must open a real second session')
+ assert.match(otherSid,/^session-[a-f0-9-]+$/i)
+ await conversation(otherSid).waitFor({state:'visible',timeout:8000})
+ await selectSession(sid)
+ const grants=[sid,otherSid]
+ patch({compactionHandoverSessionIds:grants})
  {
    await until(async()=>/未找到最近成功/.test((await slash('/whale-handover')).data.text))
    assert.equal((await status())?.context?.approvedContextSessions,0)
@@ -215,7 +244,7 @@ try{
      patch({compactionHandoverSessionIds:[]})
      await hint.waitFor({state:'hidden',timeout:8500})
      assert.deepEqual(await reminderStatus(sid),{seq:null})
-     patch({compactionHandoverSessionIds:[sid]})
+     patch({compactionHandoverSessionIds:grants})
      await hint.getByRole('button',{name:'查看交接'}).waitFor({timeout:8500})
      assert.equal(seen.length,callsAfterCompact)
    }
@@ -280,6 +309,15 @@ try{
      const registeredGuide=join(catalogRoot,'INDEX.md')
      const originalGuide=readFileSync(registeredGuide)
      const snapshot=await receiptOf(sid)
+     if(useRootAlias){
+       assert.notEqual(realpathSync.native(configuredRoot),canonicalParentAlias)
+       assert.equal(realpathSync.native(configuredRoot),realpathSync.native(catalogRoot))
+       assert.deepEqual(snapshot.receipt.files.map(({resolvedPath})=>resolvedPath),[
+         realpathSync.native(registeredGuide),realpathSync.native(join(catalogRoot,'db','HANDOVER.md')),
+       ])
+       const receiptWire=JSON.stringify(snapshot.receipt)
+       assert.ok(configuredAliases.every(path=>!receiptWire.includes(path)),'receipt must show the actual root, not the configured alias')
+     }
      assert.deepEqual(snapshot.receipt.files.map(({path,scope,bytes})=>[path,scope,bytes]),[
        ['INDEX.md','prefix',originalGuide.length],
        ['db/HANDOVER.md','section-snapshot',readFileSync(join(catalogRoot,'db','HANDOVER.md')).length],
@@ -291,16 +329,42 @@ try{
      assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER_TASK|INDEX_NAV_CHECK_ONLY/)
      assertNoWorkspaceCopy(await receiptPane.innerText())
      if(block===1){
-       await receiptPane.getByRole('button',{name:'关闭读取诊断'}).click()
-       await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
-       await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
-       assert.deepEqual(await receiptOf(sid),snapshot,'re-opening diagnostics must not read the changed file')
+       // Same host and grant: reload leaves the panel collapsed, but the actual read remains valid.
+       const beforeReload=seen.length
+       const beforeReloadSeq=counts().at(-1).seq
+       await page.reload({waitUntil:'domcontentloaded'})
+       await conversation(sid).waitFor({state:'visible',timeout:12000})
+       await page.getByText('压缩交接 #'+c.endSeq+'（只读）',{exact:false}).first().waitFor({timeout:12000})
+       const reveal=receiptPane.getByRole('button',{name:'查看实际读取路径'})
+       await reveal.waitFor({state:'visible',timeout:8500})
+       assert.equal(await receiptPane.locator('code').count(),0,'reload must not automatically display paths')
+       await reveal.click()
+       const realGuide=realpathSync.native(registeredGuide)
+       await receiptPane.getByText(realGuide,{exact:true}).waitFor({timeout:5000})
+       assert.deepEqual(await receiptOf(sid),snapshot,'reopening must use the original receipt, not the changed file')
+
+       // Both real sessions have the same unchanged grant snapshot; B has performed no handover.
+       const [bStatus]=await Promise.all([page.waitForResponse(response=>{
+         const url=new URL(response.url())
+         return url.origin===origin&&url.pathname==='/dsh-whale-memory/handover-reminder'&&url.searchParams.get('session')===otherSid
+           &&response.request().headers()['x-whale-receipt-check']==='1'&&response.ok()
+       },{timeout:8500}),selectSession(otherSid)])
+       assert.deepEqual(await bStatus.json(),{seq:null,receiptSeq:null,receiptRevision:null})
+       assert.deepEqual(await receiptOf(otherSid),{receipt:null})
+       assert.equal(await receiptPane.count(),0,'the second session must not show the first receipt')
+       assert.equal(await page.getByText(realGuide,{exact:true}).count(),0)
+       assert.deepEqual(await receiptOf(sid),snapshot,'switching views must not revoke a still-valid read')
+       await selectSession(sid)
+       assert.equal(seen.length,beforeReload,'reload, reopen and navigation must not reach the model')
+       assert.ok(!counts().some(e=>e.seq>beforeReloadSeq&&['command/run','command/done','turn/start','tool/call','request/header'].includes(e.type)),
+         'reopening must not execute the command or start a native read')
        writeFileSync(registeredGuide,originalGuide)
+       console.log('WEB_RECEIPT_LIVE_NAVIGATION_OK: reload reopens the same receipt on demand, not in the second real session')
      }else{
        patch({compactionHandoverSessionIds:[]})
        await receiptPane.waitFor({state:'hidden',timeout:8500})
        assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
-       patch({compactionHandoverSessionIds:[sid]})
+       patch({compactionHandoverSessionIds:grants})
        await until(async()=>/本轮已查看/.test((await slash('/whale-handover')).data.text))
        assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
        await page.reload({waitUntil:'domcontentloaded'})
@@ -333,6 +397,8 @@ try{
  console.log('WEB_INLINE_CODE_SPLIT_OK: three visible bubbles, two native code elements, no raw delimiters')
  assertNoReceiptPath(seen,'absolute receipt paths must not reach any provider request')
  console.log('WEB_RECEIPT_PROVENANCE_OK: original recorded bytes unchanged after file edit, no absolute registered path in command events or provider payloads')
+ if(useRootAlias) console.log('WEB_RECEIPT_ROOT_ALIAS_OK:',process.platform==='win32'?'NTFS junction':'POSIX symlink analogue',
+   'receipt shows canonical source, not configured alias or same-name copy; before explicit file read neither absolute path enters provider payloads')
 
  // Keep this after the receipt-only checks: a separately requested host read can
  // naturally expose its own argument and output in tool history, unlike a receipt.

@@ -80,6 +80,7 @@ try{
   '- id: session-log-deepseek\n  config: {enabled: false}\n- id: compaction-basic\n  config: {retainTokens: 64}\n- id: dsh-whale-memory\n  config: '+JSON.stringify({...config,...extra})+'\n')
  patch({})
  const probe=createServer();await listen(probe);const port=probe.address().port;await new Promise(ok=>probe.close(ok))
+ let selectedWorkspaceLabel
  const startHost=async(first=false)=>{
   child=spawn(process.execPath,[bin,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd,windowsHide:true,stdio:['ignore','pipe','ignore']})
   shutdown=new Promise(ok=>{child.once('close',ok);child.once('error',ok)})
@@ -100,10 +101,20 @@ try{
    await sleep(350)
   }
   const workspace=page.getByRole('button',{name:'Choose workspace',exact:true}).first()
-  if(first&&await workspace.isVisible()){
+  if(await workspace.isVisible()){
     await workspace.click()
-    await page.getByRole('button',{name:'Home',exact:true}).click({timeout:5000})
-    await page.getByRole('button',{name:'Open',exact:true}).click({timeout:6000})
+    if(first){
+      await page.getByRole('button',{name:'Home',exact:true}).click({timeout:5000})
+      await page.getByRole('button',{name:'Open',exact:true}).click({timeout:6000})
+      selectedWorkspaceLabel=await until(async()=>{
+        const label=(await workspace.innerText({timeout:1000})).trim()
+        return label&&label!=='Choose workspace'?label:false
+      })
+    }else{
+      // A fresh browser opens the picker, but the restarted host still has the original workspace.
+      assert.ok(selectedWorkspaceLabel,'expected the initial synthetic workspace label')
+      await page.getByRole('menuitem',{name:selectedWorkspaceLabel,exact:true}).click({timeout:6000})
+    }
   }
  }
  await startHost(true)

@@ -1,7 +1,7 @@
 import { createCompactionReminder } from '../lib/surface/compaction-reminder.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createCompactionHandover, HANDOVER_COMMAND } from '../lib/surface/compaction-handover-command.mjs'
@@ -231,4 +231,43 @@ test('authorized sessions with the same compaction sequence keep separate actual
  assert.equal(second.compactionSeq,first.compactionSeq)
  assert.deepEqual(second.files.map(({path,bytes})=>[path,bytes]),[['guide.md',300]])
  assert.deepEqual(await actual(id),first,'same sequence and same configured file must not swap session receipts')
+})
+
+test('configured directory alias resolves to the actual receipt source without following nested aliases',async t=>{
+ const {workspaceRoot,user,run}=fixture(t)
+ const actual=join(workspaceRoot,'登记资料'), configured=join(workspaceRoot,'配置入口')
+ const copy=join(workspaceRoot,'工作区副本')
+ mkdirSync(actual)
+ mkdirSync(copy)
+ const canonicalSentinel='REGISTERED_ALIAS_SOURCE'
+ writeFileSync(join(actual,'INDEX.md'),canonicalSentinel)
+ writeFileSync(join(copy,'INDEX.md'),'SAME_NAME_COPY_NOT_READ')
+ // A Windows checkout uses junctions with absolute targets; on POSIX this is an analogue.
+ const linkType=process.platform==='win32'?'junction':'dir'
+ symlinkSync(actual,configured,linkType)
+ symlinkSync(copy,join(actual,'linked-copy'),linkType)
+ const actualPath=realpathSync.native(join(actual,'INDEX.md'))
+ const canonicalParentAlias=join(realpathSync.native(workspaceRoot),'配置入口')
+ assert.notEqual(actualPath,join(canonicalParentAlias,'INDEX.md'))
+ assert.equal(realpathSync.native(join(configured,'INDEX.md')),actualPath)
+ const grant=[id]
+ const handover=createCompactionHandover({enabled:true,sessionIds:()=>grant,workspaceRoot:configured,
+  catalog:[{role:'guide',path:'INDEX.md'},{role:'guide',path:'linked-copy/INDEX.md'}]})
+ const command=handover.register({register:def=>def})
+ const session=user(transaction(3,'alias'),{header:{}})
+ const read=receiptReader(handover,session)
+ assert.equal(await read(),null,'configuration itself must not mint an actual-read receipt')
+ const output=await run(command,session)
+ assert.equal(output.kind,'success',output.text)
+ assert.match(output.text,/REGISTERED_ALIAS_SOURCE/)
+ assert.match(output.text,/linked-copy\/INDEX\.md.*未能安全读取/)
+ assert.doesNotMatch(output.text,/SAME_NAME_COPY_NOT_READ/)
+ const outputWire=JSON.stringify(output)
+ const privateDirs=new Set([actual,realpathSync.native(actual),configured,canonicalParentAlias,copy,realpathSync.native(copy)])
+ for(const path of privateDirs) {
+  assert.ok(!outputWire.includes(JSON.stringify(path).slice(1,-1)),'an actual, configured or copied absolute path must not enter the command result')
+ }
+ assert.deepEqual((await read()).files,[{slot:1,path:'INDEX.md',resolvedPath:actualPath,scope:'prefix',
+  bytes:Buffer.byteLength(canonicalSentinel),status:'read'}])
+ assert.equal(handover.readReceipt(session,10),null,'a different compaction must not reuse the alias receipt')
 })
