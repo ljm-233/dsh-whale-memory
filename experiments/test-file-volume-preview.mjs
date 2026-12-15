@@ -29,7 +29,7 @@ function verify(input, options, expected) {
   for (const { start, end, kind } of result.undatedRanges) {
     assert.ok(start >= lastUndatedEnd && end > start)
     assert.ok(result.segments.some(part => part.destination === 'keep' && start >= part.start && end <= part.end))
-    assert.ok(kind === 'preamble' ? start === 0 : kind === 'section')
+    assert.ok(kind === 'preamble' ? start === 0 : ['section', 'archive-pointer'].includes(kind))
     lastUndatedEnd = end
   }
   return result
@@ -173,4 +173,64 @@ test('preview leaves the copied ledger and existing archive unchanged', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+const POINTER_MARKER = '<!-- whale-file-volume:keep-pointer -->'
+const pointerOptions = { month: '2026-12', style: 'heading', keepArchivePointer: true }
+
+test('opted-in archive pointer keeps only its exact terminal footer, preserving every byte', () => {
+  for (const [style, marker] of [['heading', '##'], ['bullet', '-']]) {
+    for (const eol of ['\n', '\r\n']) {
+      for (const trailingEol of ['', eol]) {
+        const old = [marker + ' 2026-11-30 合成🫧', '  正文写到 2026-12-01', ''].join(eol)
+        const pointer = POINTER_MARKER + eol + '更早的合成记录见 [合成月卷](synthetic.md) 🫧' + trailingEol
+        const input = Buffer.from(old + pointer)
+        assert.deepEqual(previewVolumes(input, {month: '2026-12', style}), {
+          status: 'unavailable', reason: 'unsupported-markdown',
+        })
+        const result = verify(input, { ...pointerOptions, style }, [['2026-11', old], ['keep', pointer]])
+        assert.deepEqual(result.undatedRanges, [{
+          start: Buffer.byteLength(old), end: input.length, kind: 'archive-pointer',
+        }])
+      }
+    }
+  }
+})
+
+test('archive pointer remains visible when adjacent keep ranges coalesce', () => {
+  const current = '## 2026-12-01 合成🫧\r\n'
+  const pointer = POINTER_MARKER + '\r\n合成归档入口'
+  const input = Buffer.from(current + pointer)
+  const result = verify(input, pointerOptions, [['keep', current + pointer]])
+  assert.deepEqual(result.undatedRanges, [{
+    start: Buffer.byteLength(current), end: input.length, kind: 'archive-pointer',
+  }])
+})
+
+test('marker is not inferred from bare prose or recognized inside fenced examples', () => {
+  const old = '## 2026-11-30 合成\r\n'
+  const bare = '更早的合成记录见 [合成月卷](synthetic.md)🫧'
+  const unmarked = Buffer.from(old + bare)
+  assert.deepEqual(verify(unmarked, pointerOptions, [['2026-11', old + bare]]).undatedRanges, [])
+  const example = old + '~~~markdown\r\n' + POINTER_MARKER + '\r\n' + bare + '\r\n~~~\r\n'
+  const current = '## 2026-12-01 合成\r\n新一条'
+  assert.deepEqual(verify(Buffer.from(example + current), pointerOptions, [
+    ['2026-11', example], ['keep', current],
+  ]).undatedRanges, [])
+})
+
+test('invalid explicit archive-pointer layouts return no partial plan', () => {
+  const prefix = '## 2026-11-30 合成\r\n' + POINTER_MARKER + '\r\n'
+  const unavailable = { status: 'unavailable', reason: 'invalid-archive-pointer' }
+  for (const footer of [
+    '', ' ', ' 是缩进', '\t制表符', '指针\r坏换行', '指针\0零字节',
+    '指针\r\n又一行', '指针\r\n\r\n', '指针\r\n' + POINTER_MARKER,
+    '## 2026-12-01 新段', '- 2026-12-01 新条', '1. 列表', '---', '~~~md', '<div>',
+  ]) {
+    assert.deepEqual(previewVolumes(Buffer.from(prefix + footer), pointerOptions), unavailable)
+  }
+  assert.deepEqual(previewVolumes(Buffer.from(POINTER_MARKER + '\n合成无日期'), pointerOptions), unavailable)
+  assert.deepEqual(previewVolumes(Buffer.from(prefix + '合成'), { ...pointerOptions, keepArchivePointer: 'true' }), {
+    status: 'unavailable', reason: 'select-keep-archive-pointer',
+  })
 })
