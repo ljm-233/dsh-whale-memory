@@ -5,6 +5,13 @@ cd "$(dirname "$0")/.." || exit 1
 fail=0
 incomplete=0
 say() { printf '%s\n' "$*"; }
+run_test() {
+  case "${1##*/}" in
+    # The package test uses the npm CLI path supplied by npm itself.
+    test-package-settings-guide.mjs) npm run --silent test:package ;;
+    *) node "$1" ;;
+  esac
+}
 
 say "── 1/3 源码加载 ──"
 if node -e "import('./lib/index.mjs')" 2>/dev/null; then
@@ -37,10 +44,15 @@ for t in tests/test-*.mjs; do
       fi
       ;;
   esac
-  if node "$t" >/dev/null 2>&1; then
+  if run_test "$t" >/dev/null 2>&1; then
     pass=$((pass+1))
   else
     say "  FAIL ${name}"
+    case "${name}" in
+      test-dsh-web-compaction-handover.mjs|test-dsh-web-diary-revocation.mjs)
+        say "    若测试浏览器未准备，请按 INSTALL.md 核对测试用 Playwright、Chromium 和 NODE_PATH。"
+        ;;
+    esac
     bad=$((bad+1))
   fi
 done
