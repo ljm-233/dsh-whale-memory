@@ -29,7 +29,7 @@ pass=0; bad=0; skipped=0
 for t in tests/test-*.mjs; do
   name=${t##*/}
   case "${name}" in
-    test-dsh-host.mjs|test-dsh-turn-durability.mjs|test-dsh-web-compaction-handover.mjs)
+    test-dsh-host.mjs|test-dsh-turn-durability.mjs|test-dsh-web-compaction-handover.mjs|test-dsh-web-diary-revocation.mjs)
       if [ -z "${WHALE_DSH_BIN:-}" ]; then
         say "  SKIP ${name}（缺 WHALE_DSH_BIN）"
         skipped=$((skipped+1))
