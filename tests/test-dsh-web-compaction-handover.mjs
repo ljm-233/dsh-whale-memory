@@ -1,9 +1,12 @@
-/** Pinned DSH RC Web: two real compactions, native read-only handover, loopback model. */
+/** Pinned DSH RC Web: two real compactions, native read-only handover, loopback model.
+ * WHALE_TEST_HANDOVER_PROFILE_ROOT=1 checks the disposable profile/workspace
+ * split (#39) with the handover command only. No host read tool crosses roots.
+ */
 import assert from 'node:assert/strict'
 import {execFile,spawn} from 'node:child_process'
 import {createServer} from 'node:http'
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
-import {join,resolve} from 'node:path'
+import {join,resolve,sep} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
@@ -17,12 +20,13 @@ const bin=resolve(process.env.WHALE_DSH_BIN)
 const repo=fileURLToPath(new URL('../',import.meta.url))
 const root=mkdtempSync(join(tmpdir(),'whale-web-recall-'))
 const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','default-workspace'), dshHome=join(root,'dsh')
+const profile=join(dshHome,'profiles','web')
 mkdirSync(cwd,{recursive:true})
-// Put the registered root inside the disposable workspace so the host's ordinary
-// file-view permission can be tested without broadening it.
-const catalogRoot=join(cwd,'已登记的工作资料 #100%')
-mkdirSync(join(catalogRoot,'db'),{recursive:true})
+const useProfileRoot=process.env.WHALE_TEST_HANDOVER_PROFILE_ROOT==='1'
 const useRootAlias=process.env.WHALE_TEST_HANDOVER_ROOT_ALIAS==='1'
+// The default fixture keeps the root in the workspace for the normal host read
+// tool. The #39 fixture exercises only the registered handover command instead.
+const catalogRoot=useProfileRoot?profile:join(cwd,'已登记的工作资料 #100%')
 const aliasName='登记目录入口 #100%'
 const configuredRoot=useRootAlias?join(cwd,aliasName):catalogRoot
 const seen=[]
@@ -44,7 +48,7 @@ const mock=createServer(async(req,res)=>{
   const content=payload.messages?.findLast(entry=>entry.role==='user')?.content ?? []
   const explicitlyRequested=content.some(part=>part.type==='text'&&part.text===continuityInput)
   const toolResult=content.find(part=>part.type==='tool_result'&&part.tool_use_id===continuityToolId)
-  const useTool=explicitlyRequested&&!toolResult&&payload.tools?.some(tool=>tool.name===continuityTool)
+  const useTool=!useProfileRoot&&explicitlyRequested&&!toolResult&&payload.tools?.some(tool=>tool.name===continuityTool)
   // This deterministic test responder can continue only from the real host result.
   // It does not read the file itself and never chooses a tool on unrelated turns.
   const action=toolResult&&!toolResult.is_error&&JSON.stringify(toolResult.content??"").match(/CONTINUITY_ACTION_[A-Z]+/)?.[0]
@@ -65,7 +69,7 @@ const listen=(srv)=>new Promise((ok,fail)=>{srv.once('error',fail);srv.listen(0,
 const until=async(fn)=>{for(let i=0;i<80;i++){const r=await fn();if(r)return r;await sleep(200)}throw new Error('isolated readiness timeout')}
 let browser,page,child,shutdown
 try{
- if(useRootAlias) symlinkSync(catalogRoot,configuredRoot,process.platform==='win32'?'junction':'dir')
+ assert.ok(!useProfileRoot||!useRootAlias,'run the profile and root-alias fixtures separately')
  await listen(mock)
  const relay='http://127.0.0.1:'+mock.address().port
  const env={HOME:home,PATH:process.env.PATH,LANG:'C.UTF-8',TERM:'dumb',TZ:'UTC',DSH_HOME:dshHome,
@@ -74,9 +78,16 @@ try{
  const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,timeout:35000,maxBuffer:2_000_000})
  const version=(await run([bin,'--version'])).stdout.trim()
  assert.equal(version,process.env.WHALE_EXPECTED_DSH_VERSION ?? '0.3.0-rc.1','wrong DSH binary for this lane')
- const profile=join(dshHome,'profiles','web')
  await run([bin,'--profile','web','--dump-config'])
  await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
+ mkdirSync(join(catalogRoot,'db'),{recursive:true})
+ if(useRootAlias) symlinkSync(catalogRoot,configuredRoot,process.platform==='win32'?'junction':'dir')
+ if(useProfileRoot){
+   const workspace=realpathSync.native(cwd)
+   const installedProfile=realpathSync.native(profile)
+   assert.notEqual(installedProfile,workspace)
+   assert.ok(!installedProfile.startsWith(workspace+sep)&&!workspace.startsWith(installedProfile+sep),'fixture roots must be disjoint')
+ }
  writeFileSync(join(catalogRoot,'INDEX.md'),'# 开机\nINDEX_NAV_CHECK_ONLY\n')
  writeFileSync(join(cwd,'INDEX.md'),'WORKSPACE_COPY_DO_NOT_READ\n')
  mkdirSync(join(cwd,'db'));writeFileSync(join(cwd,'db','HANDOVER.md'),'HANDOVER_NAV_CHECK_ONLY\n')
@@ -98,6 +109,10 @@ try{
  browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
  page=await browser.newPage({viewport:{width:1200,height:920}})
  await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
+ if(useProfileRoot)await page.routeWebSocket('**/*',ws=>{
+   if(new URL(ws.url()).origin===origin.replace('http:','ws:'))ws.connectToServer()
+   else void ws.close()
+ })
  await page.goto(url,{waitUntil:'domcontentloaded'})
  const continueButton=page.locator('button:not([disabled])').filter({hasText:/^Continue$/}).first()
  await continueButton.waitFor({state:'visible',timeout:5000}).catch(()=>undefined)
@@ -279,6 +294,11 @@ try{
        await hint.getByRole('button',{name:'打开失败，再试一次'}).click()
        const retried=await until(()=>{const e=counts().filter(x=>x.type==='command/done');return e.length>beforeRetry?e.at(-1):null})
        assert.equal(retried.data.kind,'error')
+       if(useProfileRoot){
+         assert.match(retried.data.text,/INDEX\.md.*找不到；不按同名替代/)
+         assert.match(retried.data.text,/db\/HANDOVER\.md.*找不到；不按同名替代/)
+         assert.doesNotMatch(retried.data.text,/WORKSPACE_COPY_DO_NOT_READ|HANDOVER_NAV_CHECK_ONLY/)
+       }
        await receiptPane.waitFor({state:'hidden',timeout:5000})
        assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
        writeFileSync(guide,guideBytes)
@@ -309,12 +329,12 @@ try{
      const registeredGuide=join(catalogRoot,'INDEX.md')
      const originalGuide=readFileSync(registeredGuide)
      const snapshot=await receiptOf(sid)
+     if(useRootAlias||useProfileRoot)assert.deepEqual(snapshot.receipt.files.map(({resolvedPath})=>resolvedPath),[
+       realpathSync.native(registeredGuide),realpathSync.native(join(catalogRoot,'db','HANDOVER.md')),
+     ])
      if(useRootAlias){
        assert.notEqual(realpathSync.native(configuredRoot),canonicalParentAlias)
        assert.equal(realpathSync.native(configuredRoot),realpathSync.native(catalogRoot))
-       assert.deepEqual(snapshot.receipt.files.map(({resolvedPath})=>resolvedPath),[
-         realpathSync.native(registeredGuide),realpathSync.native(join(catalogRoot,'db','HANDOVER.md')),
-       ])
        const receiptWire=JSON.stringify(snapshot.receipt)
        assert.ok(configuredAliases.every(path=>!receiptWire.includes(path)),'receipt must show the actual root, not the configured alias')
      }
@@ -400,48 +420,63 @@ try{
  if(useRootAlias) console.log('WEB_RECEIPT_ROOT_ALIAS_OK:',process.platform==='win32'?'NTFS junction':'POSIX symlink analogue',
    'receipt shows canonical source, not configured alias or same-name copy; before explicit file read neither absolute path enters provider payloads')
 
- // Keep this after the receipt-only checks: a separately requested host read can
- // naturally expose its own argument and output in tool history, unlike a receipt.
- const nextAction='CONTINUITY_ACTION_CHECK'
- const selectedBytes=Buffer.from('# 合成登记正本\n下一步编号：'+nextAction+'\n')
- writeFileSync(continuityFile,selectedBytes)
- const copyPath=join(cwd,'INDEX.md'), copyBytes=readFileSync(copyPath)
- assert.equal((await receiptOf(sid)).receipt,null,'no stale receipt after the second round')
- const beforeTask=seen.length
- const beforeTaskSeq=counts().at(-1).seq
- await say(continuityInput)
- const taskCalls=seen.slice(beforeTask)
- assert.ok(taskCalls[0]?.tools?.some(tool=>tool.name===continuityTool),'the standard host read must be exposed in this fixture')
- assert.equal(taskCalls.length,2,'expect one tool-selecting request and one result request')
- assertNoReceiptPath(taskCalls[0],'before an explicit read the provider must not have the receipt path')
- assert.ok(!JSON.stringify(taskCalls[0]).includes(nextAction),'before its tool result the model fixture cannot know the action')
- assert.ok(!taskCalls[0].tools?.some(tool=>tool.name==='memory_recall'),'handover authorization must not expose private recall')
- const taskEvents=counts().filter(e=>e.seq>beforeTaskSeq)
- assert.equal(taskEvents.filter(e=>e.type==='tool/call').length,1,'exactly one explicitly requested tool call')
- const results=taskCalls[1].messages?.findLast(entry=>entry.role==='user')?.content
- const result=results?.find(part=>part.type==='tool_result'&&part.tool_use_id===continuityToolId)
- assert.ok(result&&!result.is_error,'native file view must actually return a result')
- assert.match(JSON.stringify(result.content),new RegExp(nextAction))
- assert.doesNotMatch(JSON.stringify(result.content),/WORKSPACE_COPY_DO_NOT_READ/)
- await page.getByText('合成下一步：'+nextAction,{exact:true}).waitFor({timeout:6000})
- assert.deepEqual(readFileSync(continuityFile),selectedBytes)
- assert.deepEqual(readFileSync(copyPath),copyBytes)
- assert.equal((await receiptOf(sid)).receipt,null,'a normal host view is not an automatic handover receipt')
+ if(useProfileRoot){
+  const toolCallEventsInFixtureSessions={}
+  for(const [scope,session,expected] of [['primary',locator(),sid],['secondary',locator(otherSetup),otherSid]]){
+   assert.equal(session?.sid,expected,'checked the selected fixture session')
+   assert.ok(session.events.some(event=>event.type==='turn/end'),'fixture session has a completed turn')
+   toolCallEventsInFixtureSessions[scope]=session.events.filter(event=>event.type==='tool/call').length
+  }
+  assert.deepEqual(toolCallEventsInFixtureSessions,{primary:0,secondary:0},'no host tool call events in either fixture session')
+  assert.doesNotMatch(JSON.stringify(seen),/WORKSPACE_COPY_DO_NOT_READ|HANDOVER_NAV_CHECK_ONLY|INDEX_NAV_CHECK_ONLY|HANDOVER_(?:TASK|STOP|NEXT)_/)
+  assert.equal(readFileSync(join(cwd,'INDEX.md'),'utf8'),'WORKSPACE_COPY_DO_NOT_READ\n')
+  assert.equal(readFileSync(join(cwd,'db','HANDOVER.md'),'utf8'),'HANDOVER_NAV_CHECK_ONLY\n')
+  console.log('WEB_RECEIPT_PROFILE_ROOT_OK',JSON.stringify({version,compactions:traces.length,
+    genuineProfileReceipts:true,missingRegisteredFilesNoFallback:true,workspaceCopiesUnchanged:true,toolCallEventsInFixtureSessions,modelEndpointConfigured:'loopback-stub'}))
+ }else{
+  // Keep this after the receipt-only checks: a separately requested host read can
+  // naturally expose its own argument and output in tool history, unlike a receipt.
+  const nextAction='CONTINUITY_ACTION_CHECK'
+  const selectedBytes=Buffer.from('# 合成登记正本\n下一步编号：'+nextAction+'\n')
+  writeFileSync(continuityFile,selectedBytes)
+  const copyPath=join(cwd,'INDEX.md'), copyBytes=readFileSync(copyPath)
+  assert.equal((await receiptOf(sid)).receipt,null,'no stale receipt after the second round')
+  const beforeTask=seen.length
+  const beforeTaskSeq=counts().at(-1).seq
+  await say(continuityInput)
+  const taskCalls=seen.slice(beforeTask)
+  assert.ok(taskCalls[0]?.tools?.some(tool=>tool.name===continuityTool),'the standard host read must be exposed in this fixture')
+  assert.equal(taskCalls.length,2,'expect one tool-selecting request and one result request')
+  assertNoReceiptPath(taskCalls[0],'before an explicit read the provider must not have the receipt path')
+  assert.ok(!JSON.stringify(taskCalls[0]).includes(nextAction),'before its tool result the model fixture cannot know the action')
+  assert.ok(!taskCalls[0].tools?.some(tool=>tool.name==='memory_recall'),'handover authorization must not expose private recall')
+  const taskEvents=counts().filter(e=>e.seq>beforeTaskSeq)
+  assert.equal(taskEvents.filter(e=>e.type==='tool/call').length,1,'exactly one explicitly requested tool call')
+  const results=taskCalls[1].messages?.findLast(entry=>entry.role==='user')?.content
+  const result=results?.find(part=>part.type==='tool_result'&&part.tool_use_id===continuityToolId)
+  assert.ok(result&&!result.is_error,'native file view must actually return a result')
+  assert.match(JSON.stringify(result.content),new RegExp(nextAction))
+  assert.doesNotMatch(JSON.stringify(result.content),/WORKSPACE_COPY_DO_NOT_READ/)
+  await page.getByText('合成下一步：'+nextAction,{exact:true}).waitFor({timeout:6000})
+  assert.deepEqual(readFileSync(continuityFile),selectedBytes)
+  assert.deepEqual(readFileSync(copyPath),copyBytes)
+  assert.equal((await receiptOf(sid)).receipt,null,'a normal host view is not an automatic handover receipt')
 
- const beforePlain=seen.length
- const beforePlainSeq=counts().at(-1).seq
- const plain=await say('这次只聊一句普通的话，不需要看文件。')
- assert.equal(seen.length,beforePlain+1,'no additional provider round trip for a routine turn')
- assert.ok(!counts().some(e=>e.seq>beforePlainSeq&&e.type==='tool/call'),'no automatic reread')
- // Prior tool results may naturally remain in message history. Only check fresh
- // projection/system channels, request count, tool events and reminder state.
- assert.ok(!JSON.stringify([plain.system,plain.messages?.filter(m=>m.role==='system'),plain.tools]).includes(nextAction))
- assert.deepEqual(await reminderStatus(sid),{seq:null},'no repeating reminder for the viewed compaction')
- await hint.waitFor({state:'hidden',timeout:3000})
- assert.equal((await receiptOf(sid)).receipt,null)
- console.log('WEB_EXPLICIT_CONTINUITY_OK: exact registered file selected once; next step derived from tool result, no background reread, repeated reminder, or fresh evidence injection')
+  const beforePlain=seen.length
+  const beforePlainSeq=counts().at(-1).seq
+  const plain=await say('这次只聊一句普通的话，不需要看文件。')
+  assert.equal(seen.length,beforePlain+1,'no additional provider round trip for a routine turn')
+  assert.ok(!counts().some(e=>e.seq>beforePlainSeq&&e.type==='tool/call'),'no automatic reread')
+  // Prior tool results may naturally remain in message history. Only check fresh
+  // projection/system channels, request count, tool events and reminder state.
+  assert.ok(!JSON.stringify([plain.system,plain.messages?.filter(m=>m.role==='system'),plain.tools]).includes(nextAction))
+  assert.deepEqual(await reminderStatus(sid),{seq:null},'no repeating reminder for the viewed compaction')
+  await hint.waitFor({state:'hidden',timeout:3000})
+  assert.equal((await receiptOf(sid)).receipt,null)
+  console.log('WEB_EXPLICIT_CONTINUITY_OK: exact registered file selected once; next step derived from tool result, no background reread, repeated reminder, or fresh evidence injection')
 
- console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,configuredRootBeatsWorkspaceCopy:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
+  console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,configuredRootBeatsWorkspaceCopy:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,modelEndpointConfigured:'loopback-stub'}))
+ }
 
 }catch(e){
  const safe=String(e?.message??e).replace(/token=[^&\s]+/g,'token=[redacted]')
