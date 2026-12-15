@@ -30,8 +30,11 @@ export function previewVolumes(input, { month, style, keepArchivePointer = false
   let fence
   let direction = 0
   let previousDate
+  let previousPlainLine = false
   for (let start = 0; start < input.length;) {
     const lineStart = start
+    const afterPlainLine = previousPlainLine
+    previousPlainLine = false
     const lf = input.indexOf(10, start)
     const end = lf < 0 ? input.length : lf
     start = lf < 0 ? input.length : lf + 1
@@ -55,6 +58,9 @@ export function previewVolumes(input, { month, style, keepArchivePointer = false
       break
     }
     if (/^ {0,3}</.test(line) || (lineStart === 0 && line.trim() === '---')) return invalid('unsupported-markdown')
+    // A Setext underline can start a peer section at the preceding line.
+    // Its range is ambiguous in this deliberately restricted preview format.
+    if (previousDate && afterPlainLine && /^ {0,3}(?:-+|=+)[ \t]*$/.test(line)) return invalid('unsupported-markdown')
     const selected = markers[style].exec(line)
     const alternate = markers[style === 'heading' ? 'bullet' : 'heading'].exec(line)
     if (alternate && dateLike.test(line.slice(alternate[0].length))) return invalid('mixed-markers')
@@ -67,6 +73,9 @@ export function previewVolumes(input, { month, style, keepArchivePointer = false
       if (previousDate && (style === 'heading' ? /^#{1,2}(?:[ \t]|$)/ : /^#{1,6}(?:[ \t]|$)/).test(line)) {
         if (entries.length >= MAX_ENTRIES) return invalid('too-many-entries')
         entries.push({ start: lineStart, date: null })
+      } else if (/^ {0,3}\S/.test(line) &&
+                 !/^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|(?:[-*_][ \t]*){3,}$)/.test(line)) {
+        previousPlainLine = true
       }
       continue
     }
