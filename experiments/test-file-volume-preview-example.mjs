@@ -11,10 +11,22 @@ const parser = fileURLToPath(new URL('./file-volume-preview.mjs', import.meta.ur
 const select = (fixture, style = 'heading', month = '2026-12') =>
   ['--fixture', fixture, '--month', month, '--style', style]
 
+const [major, minor] = process.versions.node.split('.').map(Number)
+const supportedByPackage = major >= 24 || (major === 22 && minor >= 19)
+const hasPermissionFlag = process.allowedNodeEnvironmentFlags.has('--permission')
+const skipUnsupported = !supportedByPackage && !hasPermissionFlag
+  ? 'Node --permission unavailable; use the supported Node 22.19+ or Node 24+'
+  : false
+const cliTest = (title, run) => test(title, { skip: skipUnsupported }, run)
+// Launch fixtures without preloads, permission overrides, or user application settings.
+// Windows may need SystemRoot when spawning a process with an explicit environment.
+const systemRoot = Object.entries(process.env).find(([key]) => key.toLowerCase() === 'systemroot')?.[1]
+const env = process.platform === 'win32' && systemRoot ? { SystemRoot: systemRoot } : {}
+
 function invoke(args, options = {}) {
   const child = spawnSync(process.execPath, [
     '--permission', '--allow-fs-read=' + cli, '--allow-fs-read=' + parser, cli, ...args,
-  ], { encoding: 'utf8', timeout: 5000, ...options })
+  ], { encoding: 'utf8', timeout: 5000, ...options, env })
   assert.ifError(child.error)
   assert.equal(child.signal, null)
   return child
@@ -47,7 +59,17 @@ function jsonResult(args, options) {
   return result
 }
 
-test('only returns counts and ranges for an explicitly selected synthetic Markdown shape', () => {
+cliTest('uses the actual Node permission model without write or child grants', () => {
+  assert.equal(hasPermissionFlag, true, 'Supported Node must provide --permission')
+  const r = spawnSync(process.execPath, ['--permission', '-e',
+    "if (!process.permission || process.permission.has('fs.write') || process.permission.has('child')) process.exitCode = 1",
+  ], { encoding: 'utf8', timeout: 5000, env })
+  assert.ifError(r.error)
+  assert.equal(r.signal, null)
+  assert.equal(r.status, 0, r.stderr)
+})
+
+cliTest('only returns counts and ranges for an explicitly selected synthetic Markdown shape', () => {
   const args = select('cross-month')
   const plan = jsonResult(args)
   assert.deepEqual(plan.segments.map(s => s.destination), ['keep', '2026-11', 'keep'])
@@ -60,7 +82,7 @@ test('only returns counts and ranges for an explicitly selected synthetic Markdo
   assert.equal(allPast.counts.keepBytes, 0)
 })
 
-test('rejects unselected formats and enables an exact pointer only with explicit opt-in', () => {
+cliTest('rejects unselected formats and enables an exact pointer only with explicit opt-in', () => {
   for (const args of [select('mixed-markers'), select('terminal-pointer'), select('cross-month', 'bullet')]) {
     const r = invoke(args)
     assert.equal(r.status, 3)
@@ -75,7 +97,7 @@ test('rejects unselected formats and enables an exact pointer only with explicit
   assert.deepEqual(explicit.undatedRanges.map(s => s.kind), ['archive-pointer'])
 })
 
-test('refuses real-looking argument forms, ignores stdin, and cannot read or write a scratch file', () => {
+cliTest('refuses real-looking argument forms, ignores stdin, and cannot read or write a scratch file', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'volume-cli-synthetic-'))
   try {
     const file = resolve(scratch, 'synthetic private ledger.md')
