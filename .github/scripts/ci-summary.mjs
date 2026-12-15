@@ -26,7 +26,18 @@ const cell = value => String(value ?? '')
   .replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;')
   .replace(/\|/gu, '&#124;').replace(/[\r\n]+/gu, ' ')
 
-export function renderSummary(pages, needs = {}) {
+function jobLink(job, env) {
+  if (env.GITHUB_ACTIONS !== 'true' || env.GITHUB_SERVER_URL !== 'https://github.com') return '—'
+  const repo = env.GITHUB_REPOSITORY
+  const run = env.GITHUB_RUN_ID
+  if (typeof repo !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/.test(repo) ||
+      repo.endsWith('/.') || repo.endsWith('/..') ||
+      typeof run !== 'string' || !/^[1-9]\d*$/.test(run) ||
+      !Number.isSafeInteger(job.id) || job.id <= 0) return '—'
+  return `[View job](https://github.com/${repo}/actions/runs/${run}/job/${job.id})`
+}
+
+export function renderSummary(pages, needs = {}, env = {}) {
   const latest = new Map()
   for (const page of pages) {
     for (const job of page?.jobs ?? []) {
@@ -42,9 +53,9 @@ export function renderSummary(pages, needs = {}) {
   const rows = ['## CI outcomes', '',
     'This report does not pass or replace any check. Cancellation metadata does not identify who or what cancelled a job.', '']
   if (latest.size) {
-    rows.push('| Job | Result | Attempt |', '| --- | --- | --- |')
+    rows.push('| Job | Result | Attempt | Details |', '| --- | --- | --- | --- |')
     for (const [name, job] of [...latest].sort(([a], [b]) => a.localeCompare(b))) {
-      rows.push(`| ${cell(name)} | ${cell(explainJob(job))} | ${cell(job.run_attempt ?? '—')} |`)
+      rows.push(`| ${cell(name)} | ${cell(explainJob(job))} | ${cell(job.run_attempt ?? '—')} | ${jobLink(job, env)} |`)
     }
     rows.push('')
   } else {
@@ -66,5 +77,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } catch {
     // A reporting transport error must not obscure the underlying check outcomes.
   }
-  process.stdout.write(renderSummary(pages, JSON.parse(process.env.CI_LANE_RESULTS ?? '{}')))
+  process.stdout.write(renderSummary(pages, JSON.parse(process.env.CI_LANE_RESULTS ?? '{}'), process.env))
 }
