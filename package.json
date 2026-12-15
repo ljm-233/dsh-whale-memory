@@ -28,6 +28,7 @@
     "!**/*.bak.*",
     "docs/qq-reply-bubbles.md",
     "docs/recall-diagnostics.md",
+    "docs/injection-residue-preview.md",
     "docs/settings-page.md",
     "docs/settings-page/desktop.png",
     "docs/settings-page/mobile.png",
