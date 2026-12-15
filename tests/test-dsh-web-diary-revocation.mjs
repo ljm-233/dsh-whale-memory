@@ -10,19 +10,27 @@ import {promisify} from 'node:util'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {zstdDecompressSync} from 'node:zlib'
 import { createRequire } from 'node:module'
+import { diaryFixtureWorkspaceAction, diaryWebFixtureEnvironment } from './helpers/diary-web-fixture-env.mjs'
 
+const diagnose=process.env.WHALE_DIARY_VERIFY_PROOF==='fixed-v1'
+const verifyStage=stage=>{if(diagnose)console.log('WHALE51_VERIFY_STAGE: '+stage)}
+verifyStage('web-entered')
 assert.ok(process.env.WHALE_DSH_BIN)
 const chromium=createRequire(import.meta.url)('playwright').chromium
 const bin=resolve(process.env.WHALE_DSH_BIN)
+verifyStage('dependencies-ready')
 const repo=fileURLToPath(new URL('../',import.meta.url))
 const root=mkdtempSync(join(tmpdir(),'whale-web-recall-'))
 const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','default-workspace'), dshHome=join(root,'dsh')
+const tempDir=join(root,'fixture-tmp')
 mkdirSync(cwd,{recursive:true})
+mkdirSync(tempDir,{recursive:true})
 const seen=[]
 const marker='SYNTHETIC_DIARY_ONLY_SUNSTONE'
 const cancelledMarker='CANCELLED_DIARY_FIXTURE'
 let pendingDiary
 let releaseDiary
+let blankNextDiary=false
 const mock=createServer(async(req,res)=>{
   if(req.url==='/health'){res.writeHead(200).end(); return}
   if(req.method!=='POST'||req.url?.split('?')[0]!=='/v1/messages'){res.writeHead(404).end();return}
@@ -38,6 +46,9 @@ const mock=createServer(async(req,res)=>{
     gate.started()
     await gate.finish
     output=cancelledMarker
+  }else if(diaryRequest&&blankNextDiary){
+    blankNextDiary=false
+    output=' \t\n  '
   }
   res.writeHead(200,{'Content-Type':'text/event-stream'})
   const send=(type,x)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...x})+'\n\n')
@@ -58,36 +69,56 @@ const stopHost=async()=>{
 try{
  await listen(mock)
  const relay='http://127.0.0.1:'+mock.address().port
- const env={HOME:home,PATH:process.env.PATH,LANG:'C.UTF-8',TERM:'dumb',TZ:'UTC',DSH_HOME:dshHome,
-  DSH_TELEMETRY_DISABLED:'1',DSH_TELEMETRY_MODE:'DISABLED',NO_PROXY:'127.0.0.1,localhost',
-  DEEPSEEK_BASE_URL:relay+'/v1',DEEPSEEK_API_KEY:'not-a-credential',EMBED_URL:relay}
- const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,timeout:35000,maxBuffer:2_000_000})
+ const env=diaryWebFixtureEnvironment({home,dshHome,tempDir,relay})
+ if(process.platform==='win32'){
+  // These are the nested, disposable Home directories used by the Web children.
+  mkdirSync(env.APPDATA,{recursive:true})
+  mkdirSync(env.LOCALAPPDATA,{recursive:true})
+ }
+ const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,windowsHide:true,timeout:35000,maxBuffer:2_000_000})
+ const probeScript="const os=require('node:os'); console.log(JSON.stringify([os.homedir(),os.tmpdir()]))"
+ const [seenHome,seenTemp]=JSON.parse((await run(['-e',probeScript])).stdout)
+ assert.equal(resolve(seenHome),resolve(home),'fixture child must resolve the isolated OS home')
+ assert.equal(resolve(seenTemp),resolve(tempDir),'fixture child must resolve the isolated OS temp')
+ verifyStage('child-env-ok')
  const version=(await run([bin,'--version'])).stdout.trim()
  const expected=process.env.WHALE_EXPECTED_DSH_VERSION ?? '0.3.0-rc.1'
  assert.ok(['0.3.0-rc.1','0.3.0-rc.2'].includes(expected), 'expected supported Web host version')
  assert.equal(version,expected)
+ verifyStage('host-version-ok')
  const profile=join(dshHome,'profiles','web')
  await run([bin,'--profile','web','--dump-config'])
  await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
+ verifyStage('plugin-installed')
  const config={memoryCardEnabled:true,memoryCardAudience:'approved',moodEnabled:false,moodChatLine:false,privateContextSessionIds:[],memoryPath:join(root,'独立 自定义库'),
   archive:{enabled:false,notify:false},night:{enabled:false},diary:{enabled:true,bindCustomStore:true,hour:23},backup:{enabled:false}}
+ // RC.2 Windows asks the OS for its known Documents folder independently of USERPROFILE.
+ // Keep automatic creation inside the fixture; never rely on the runner account's Known Folder.
+ const workspacePatch=expected==='0.3.0-rc.2'
+  ? '- id: workspace-controller\n  config: '+JSON.stringify({documentsDirectory:join(home,'Documents')})+'\n'
+  : ''
  const patch=extra=>writeFileSync(join(profile,'cordis.patch.yml'),
-  '- id: session-log-deepseek\n  config: {enabled: false}\n- id: compaction-basic\n  config: {retainTokens: 64}\n- id: dsh-whale-memory\n  config: '+JSON.stringify({...config,...extra})+'\n')
+  workspacePatch+'- id: session-log-deepseek\n  config: {enabled: false}\n- id: compaction-basic\n  config: {retainTokens: 64}\n- id: dsh-whale-memory\n  config: '+JSON.stringify({...config,...extra})+'\n')
  patch({})
  const probe=createServer();await listen(probe);const port=probe.address().port;await new Promise(ok=>probe.close(ok))
- let selectedWorkspaceLabel
  const startHost=async(first=false)=>{
-  child=spawn(process.execPath,[bin,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd,stdio:['ignore','pipe','ignore']})
+  child=spawn(process.execPath,[bin,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd,windowsHide:true,stdio:['ignore','pipe','ignore']})
   shutdown=new Promise(ok=>{child.once('close',ok);child.once('error',ok)})
   let stdout=''
   child.stdout.setEncoding('utf8').on('data',x=>{stdout=(stdout+x).slice(-32000)})
   const url=await until(()=>stdout.match(/dsh web: (https?:\/\/\S+)/)?.[1])
   const origin='http://127.0.0.1:'+port
   assert.equal(new URL(url).origin,origin)
-  browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
-  page=await browser.newPage({viewport:{width:1200,height:920}})
-  await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
-  await page.goto(url,{waitUntil:'domcontentloaded'})
+  if(first)verifyStage('host-loopback-ready')
+  const args=process.platform==='linux'?['--no-sandbox','--disable-dev-shm-usage']:[]
+  browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args,env})
+  if(first)verifyStage('browser-launched')
+  page=await browser.newPage({viewport:{width:1200,height:920},locale:'en-US',serviceWorkers:'block'})
+  await page.context().route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
+  const navigation=await page.goto(url,{waitUntil:'domcontentloaded'})
+  assert.ok(navigation?.ok(),'fixture Web must return a successful document response')
+  assert.equal(new URL(page.url()).origin,origin)
+  if(first)verifyStage('page-loaded')
   const continueButton=page.locator('button:not([disabled])').filter({hasText:/^Continue$/}).first()
   await continueButton.waitFor({state:'visible',timeout:5000}).catch(()=>undefined)
   for(let i=0;i<4 && await continueButton.isVisible();i++){
@@ -95,21 +126,41 @@ try{
    await sleep(350)
   }
   const workspace=page.getByRole('button',{name:'Choose workspace',exact:true}).first()
-  if(await workspace.isVisible()){
+  {
+   const expected='Default workspace'
+   await workspace.waitFor({state:'visible',timeout:8000})
+   const defaultLabel=workspace.getByText(expected,{exact:true}).first()
+   const label=async()=> await defaultLabel.isVisible() ? expected :
+     (await workspace.innerText({timeout:1000}).catch(()=>'')).trim()
+   const initial=diaryFixtureWorkspaceAction({label:await label(),expected,allowCreate:first})
+   assert.notEqual(initial,'unverified','unexpected current fixture workspace')
+   if(initial!=='keep'){
     await workspace.click()
-    if(first){
-      await page.getByRole('button',{name:'Home',exact:true}).click({timeout:5000})
-      await page.getByRole('button',{name:'Open',exact:true}).click({timeout:6000})
-      selectedWorkspaceLabel=await until(async()=>{
-        const label=(await workspace.innerText({timeout:1000})).trim()
-        return label&&label!=='Choose workspace'?label:false
-      })
-    }else{
-      // A fresh browser opens the picker, but the restarted host still has the original workspace.
-      assert.ok(selectedWorkspaceLabel,'expected the initial synthetic workspace label')
-      await page.getByRole('menuitem',{name:selectedWorkspaceLabel,exact:true}).click({timeout:6000})
+    const saved=page.getByRole('menuitem',{name:expected,exact:true}).first()
+    const add=page.getByRole('menuitem',{name:'Add workspace…',exact:true}).first()
+    const dialog=page.getByRole('dialog',{name:'Select Workspace Directory'}).first()
+    const operation=await until(async()=>{
+     const step=diaryFixtureWorkspaceAction({label:await label(),expected,opened:true,
+      hasSaved:await saved.isVisible(),hasDialog:await dialog.isVisible(),
+      hasAdd:await add.isVisible(),allowCreate:first})
+     assert.notEqual(step,'unverified','unexpected fixture workspace while selecting')
+     return step==='wait'?false:step
+    })
+    if(operation==='choose-saved')await saved.click({timeout:6000})
+    else if(operation==='open-add'||operation==='adopt-owned'){
+     if(operation==='open-add')await add.click({timeout:5000})
+     await dialog.waitFor({timeout:8000})
+     await dialog.getByRole('button',{name:'Edit path',exact:true}).click({timeout:5000})
+     const pathField=dialog.getByRole('textbox',{name:'Edit path',exact:true})
+     await pathField.fill(cwd)
+     await pathField.press('Enter')
+     await dialog.getByRole('button',{name:'Open',exact:true}).click({timeout:6000})
     }
+   }
+   await defaultLabel.waitFor({state:'visible',timeout:15000})
   }
+  await page.locator('[data-composer-input][contenteditable="true"]').first().waitFor({timeout:15000})
+  if(first)verifyStage('workspace-flow-done')
  }
  await startHost(true)
  const status=()=>page.evaluate(async()=>{
@@ -117,6 +168,7 @@ try{
    return r.ok?(await r.json().catch(()=>null)):null
  })
  await until(async()=>Boolean((await status())?.context))
+ verifyStage('chromium-ready')
  const editor=page.locator('[contenteditable=true],textarea').filter({visible:true}).last()
  await editor.fill('WEB_RECALL_SETUP',{timeout:8000})
  await editor.press('Enter')
@@ -132,7 +184,16 @@ try{
         return {sid:rows[0].id,events:rows}
    }
  }
- const {sid}=await until(locator)
+ const normalFixturePath=value=>process.platform==='win32' ? resolve(value).toLowerCase() : resolve(value)
+ const assertFixtureWorkspace=({events})=>{
+  const reported=events[0]?.cwd
+  assert.ok(typeof reported==='string'&&reported.length>0,'fixture session header supplies its workspace')
+  assert.ok(normalFixturePath(reported)===normalFixturePath(cwd),'session must use the isolated fixture workspace')
+ }
+ const initial=await until(locator)
+ assertFixtureWorkspace(initial)
+ const {sid}=initial
+ verifyStage('diary-entered')
 
  const day=new Date().toISOString().slice(0,10)
  const statusReady=async n=>until(async()=>{
@@ -169,6 +230,14 @@ try{
  })
  const visible=await readDiary()
  assert.ok(visible.items?.some(item=>item.text===marker),'owner positive control: a real diary was written and can be viewed')
+ // #76: exercise an actually attempted but blank force-write before changing authorization.
+ const beforeBlank=seen.length
+ blankNextDiary=true
+ assert.deepEqual(await diaryCall(),{written:false,day,reason:'model-empty-or-unavailable'})
+ assert.equal(blankNextDiary,false,'the mock provider must have consumed the blank reply')
+ assert.equal(seen.length,beforeBlank+1,'exactly one provider request for the attempted write')
+ assert.deepEqual(await readDiary(),visible,'a blank reply must leave the owner history unchanged')
+ console.log('WEB_DIARY_BLANK_NO_OVERWRITE_OK: one blank reply did not change the owner history')
  const approved=await say('ORDINARY_APPROVED_WEB_ROUND')
  assert.ok(!JSON.stringify(approved).includes(marker),'approved chat must not project diary text')
  patch({privateContextSessionIds:[]})
@@ -228,7 +297,9 @@ try{
  await freshEditor.fill(second,{timeout:8000})
  await freshEditor.press('Enter')
  await until(()=>locator(second)?.events.some(e=>e.type==='turn/end'))
- assert.notEqual(locator(second).sid,sid,'fresh browser must exercise a separate session')
+ const workSession=locator(second)
+ assertFixtureWorkspace(workSession)
+ assert.notEqual(workSession.sid,sid,'fresh browser must exercise a separate session')
  assert.ok(seen.some(w=>JSON.stringify(w.messages).includes(second)))
  assert.ok(!JSON.stringify(seen).includes(marker),'diary text must never enter provider requests')
  console.log('WEB_DIARY_REVOCATION_OK: owner history survives restart; work space denied; ordinary chats in both sessions free of diary text')
@@ -242,5 +313,5 @@ try{
  await browser?.close()
  await stopHost()
  mock.closeAllConnections(); await new Promise(ok=>mock.close(ok))
- rmSync(root,{recursive:true,force:true})
+ rmSync(root,{recursive:true,force:true,maxRetries:8,retryDelay:100})
 }
