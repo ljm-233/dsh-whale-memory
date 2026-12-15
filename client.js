@@ -2783,7 +2783,13 @@ window.__ModuleLoader__.load({
               'store-handle-mismatch': '实际打开的库与配置路径不符，暂不取材',
               'profile-unavailable': '宿主未提供可确认的实例身份',
             })[memoryStatus.diaryStatus] ?? '状态未知，暂不取材']] : []),
-            ['运行位置', String(inst?.runningFrom ?? memoryStatus.dbPath ?? '')],
+            ['当前 profile 安装', ({
+              __proto__: null,
+              'same-location': '运行模块与当前 profile 的安装目录位置一致',
+              'different-location': '运行模块与当前 profile 的安装目录位置不同',
+              'no-install': '当前 profile 未找到安装副本',
+              'profile-unavailable': '宿主未提供可信的当前 profile',
+            })[inst?.status] ?? '未验证'],
           ]
           return h('div', {
             style: {

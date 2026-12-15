@@ -665,8 +665,9 @@ if (approvedTools.size === 0 && process.env.WHALE_REQUIRE_TOOL_TEST !== '1') {
     }
     assert.equal(body.taskStack.top.length, 2, '两条未完成的都在栈上')
     assert.equal(body.speaker.migrated, true, '新库 spk 列应该已补上')
-    // 有没有同步取决于「仓库 vs 安装副本」，测试不假定同步状态，只要求字段在那儿且是布尔。
-    assert.ok(body.install && typeof body.install.synced === 'boolean', 'status 要报安装副本是否同步')
+    assert.equal(body.install.status, 'no-install', '只查这个合成 profile 的安装副本')
+    assert.equal(body.install.synced, false, '旧版同步提示仍是布尔值')
+    assert.deepEqual(Object.keys(body.install).sort(), ['running', 'status', 'synced'], '安装诊断不返回路径')
     assert.equal(typeof body.install.running, 'string', '要报运行中的版本号')
     assert.ok('admit' in body && 'days' in body.admit, '取舍影子统计要跟着 status 出来')
   } }
