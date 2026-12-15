@@ -13,6 +13,15 @@ test('the packaged README links to an included settings guide and screenshots', 
   ], { cwd: fileURLToPath(root), encoding: 'utf8' }))
 
   const files = new Set(pack.files.map(file => file.path))
+
+  assert.ok(files.has('INSTALL.md'), 'npm pack is missing INSTALL.md')
+  const install = readFileSync(new URL('INSTALL.md', root), 'utf8')
+  for (const path of ['corpus/README.md', 'proactive/README.md']) {
+    assert.ok(install.includes(`](https://github.com/ljm-233/dsh-whale-memory/blob/main/${path})`),
+      `INSTALL.md no longer links to the source guide for ${path}`)
+    assert.ok(!install.includes(`](${path})`), `INSTALL.md has an unpackaged relative link to ${path}`)
+    assert.ok(!files.has(path), `npm pack unexpectedly vendors ${path}`)
+  }
   const expectedLinks = [
     ['README.md', 'docs/settings-page.md', 'docs/settings-page.md'],
     ['docs/settings-page.md', 'settings-page/desktop.png', 'docs/settings-page/desktop.png'],
