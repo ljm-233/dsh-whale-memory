@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { previewVolumes } from './file-volume-preview.mjs'
+import './test-file-volume-preview-example.mjs'
 
 function verify(input, options, expected) {
   const result = previewVolumes(input, options)
