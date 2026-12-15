@@ -268,6 +268,14 @@ const post = (path, body, { query = '', raw, peer = routePeer, beforeEnd } = {})
   routePeer = { principal: { kind: 'viewer' } }
   await expectDenied(403) // alpha handler identity takes precedence
   routePeer = owner
+  config.privateContextSessionIds = []
+  handlers.get('loader/volatile-update')([['privateContextSessionIds']])
+  const noDiarySources = await call('/dsh-whale-memory/status')
+  assert.equal(noDiarySources.status, 200, 'the owner may diagnose without granting a diary source')
+  assert.equal(noDiarySources.body.diaryStatus, 'no-approved-sessions')
+  assert.equal(noDiarySources.body.diary, entries.total, 'the existing diary is not deleted or hidden from the owner')
+  config.privateContextSessionIds = [approved.agent.session.id]
+  handlers.get('loader/volatile-update')([['privateContextSessionIds']])
   config.diary.enabled = false
   await expectDenied(403, true)
   config.diary.enabled = true
