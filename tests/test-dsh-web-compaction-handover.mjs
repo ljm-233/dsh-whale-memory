@@ -18,10 +18,15 @@ const repo=fileURLToPath(new URL('../',import.meta.url))
 const root=mkdtempSync(join(tmpdir(),'whale-web-recall-'))
 const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','default-workspace'), dshHome=join(root,'dsh')
 mkdirSync(cwd,{recursive:true})
-const catalogRoot=join(home,'已登记的工作资料 #100%')
+// Put the registered root inside the disposable workspace so the host's ordinary
+// file-view permission can be tested without broadening it.
+const catalogRoot=join(cwd,'已登记的工作资料 #100%')
 mkdirSync(join(catalogRoot,'db'),{recursive:true})
 const seen=[]
 const inlineInput='WEB_INLINE_CODE_SPLIT'
+const continuityInput='只查看登记 INDEX 的下一步编号，再报告结果。'
+const continuityTool='read', continuityToolId='toolu_work_continuity'
+const continuityFile=join(catalogRoot,'INDEX.md')
 const inlineParts=['打开 `USER.md`。','再看 `foo_bar.js`。','读完就好。']
 const mock=createServer(async(req,res)=>{
   if(req.url==='/health'){res.writeHead(200).end(); return}
@@ -33,13 +38,24 @@ const mock=createServer(async(req,res)=>{
   const send=(type,x)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...x})+'\n\n')
   send('message_start',{message:{id:'msg_fixture_'+seen.length,type:'message',role:'assistant',model:'fixture',content:[],
    stop_reason:null,stop_sequence:null,usage:{input_tokens:9,output_tokens:0}}})
-  send('content_block_start',{index:0,content_block:{type:'text',text:''}})
-  const current=payload.messages?.findLast(entry=>entry.role==='user')
-  const text=current?.content?.some(part=>part.type==='text'&&part.text===inlineInput)
-    ? inlineParts.join('\n\n‹分条›\n\n') : 'DSH_MOCK_OK'
-  send('content_block_delta',{index:0,delta:{type:'text_delta',text}})
+  const content=payload.messages?.findLast(entry=>entry.role==='user')?.content ?? []
+  const explicitlyRequested=content.some(part=>part.type==='text'&&part.text===continuityInput)
+  const toolResult=content.find(part=>part.type==='tool_result'&&part.tool_use_id===continuityToolId)
+  const useTool=explicitlyRequested&&!toolResult&&payload.tools?.some(tool=>tool.name===continuityTool)
+  // This deterministic test responder can continue only from the real host result.
+  // It does not read the file itself and never chooses a tool on unrelated turns.
+  const action=toolResult&&!toolResult.is_error&&JSON.stringify(toolResult.content??"").match(/CONTINUITY_ACTION_[A-Z]+/)?.[0]
+  send('content_block_start',{index:0,content_block:useTool
+    ? {type:'tool_use',id:continuityToolId,name:continuityTool,input:{}}
+    : {type:'text',text:''}})
+  const text=action ? '合成下一步：'+action : toolResult ? 'FIXTURE_MISSING_TOOL_EVIDENCE'
+    : content.some(part=>part.type==='text'&&part.text===inlineInput)
+      ? inlineParts.join('\n\n‹分条›\n\n') : 'DSH_MOCK_OK'
+  send('content_block_delta',{index:0,delta:useTool
+    ? {type:'input_json_delta',partial_json:JSON.stringify({file_path:continuityFile,limit:8})}
+    : {type:'text_delta',text}})
   send('content_block_stop',{index:0})
-  send('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:5}})
+  send('message_delta',{delta:{stop_reason:useTool?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:5}})
   send('message_stop',{});res.end()
 })
 const listen=(srv)=>new Promise((ok,fail)=>{srv.once('error',fail);srv.listen(0,'127.0.0.1',ok)})
@@ -131,6 +147,8 @@ try{
  const receiptPath='/dsh-whale-memory/work-file-receipt?session='
  const receiptOf=session=>page.evaluate(async url=>(await fetch(url)).json(),receiptPath+session)
  const registeredRoot=JSON.stringify(realpathSync.native(catalogRoot)).slice(1,-1)
+ const workspaceCopies=[join(cwd,'INDEX.md'),join(cwd,'db','HANDOVER.md')]
+ const assertNoWorkspaceCopy=text=>workspaceCopies.forEach(path=>assert.ok(!text.includes(path),'must not resolve to workspace copy'))
  const assertNoReceiptPath=(value,explanation)=>assert.ok(!JSON.stringify(value).includes(registeredRoot),explanation)
  const reminderStatus=session=>page.evaluate(async id=>{
   const r=await fetch('/dsh-whale-memory/handover-reminder?session='+encodeURIComponent(id))
@@ -224,7 +242,8 @@ try{
        await hint.getByRole('button',{name:'打开失败，再试一次'}).waitFor({timeout:5000})
        await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
        await receiptPane.getByText(realpathSync.native(guide),{exact:true}).waitFor({timeout:5000})
-       assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER\.md|default-workspace/)
+       assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER\.md/)
+       assertNoWorkspaceCopy(await receiptPane.innerText())
        assert.equal(seen.length,before)
        rmSync(guide)
        const beforeRetry=counts().filter(e=>e.type==='command/done').length
@@ -269,7 +288,8 @@ try{
      await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
      await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
      await receiptPane.getByText(realpathSync.native(join(catalogRoot,'db','HANDOVER.md')),{exact:true}).waitFor({timeout:5000})
-     assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER_TASK|INDEX_NAV_CHECK_ONLY|default-workspace/)
+     assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER_TASK|INDEX_NAV_CHECK_ONLY/)
+     assertNoWorkspaceCopy(await receiptPane.innerText())
      if(block===1){
        await receiptPane.getByRole('button',{name:'关闭读取诊断'}).click()
        await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
@@ -313,6 +333,47 @@ try{
  console.log('WEB_INLINE_CODE_SPLIT_OK: three visible bubbles, two native code elements, no raw delimiters')
  assertNoReceiptPath(seen,'absolute receipt paths must not reach any provider request')
  console.log('WEB_RECEIPT_PROVENANCE_OK: original recorded bytes unchanged after file edit, no absolute registered path in command events or provider payloads')
+
+ // Keep this after the receipt-only checks: a separately requested host read can
+ // naturally expose its own argument and output in tool history, unlike a receipt.
+ const nextAction='CONTINUITY_ACTION_CHECK'
+ const selectedBytes=Buffer.from('# 合成登记正本\n下一步编号：'+nextAction+'\n')
+ writeFileSync(continuityFile,selectedBytes)
+ const copyPath=join(cwd,'INDEX.md'), copyBytes=readFileSync(copyPath)
+ assert.equal((await receiptOf(sid)).receipt,null,'no stale receipt after the second round')
+ const beforeTask=seen.length
+ const beforeTaskSeq=counts().at(-1).seq
+ await say(continuityInput)
+ const taskCalls=seen.slice(beforeTask)
+ assert.ok(taskCalls[0]?.tools?.some(tool=>tool.name===continuityTool),'the standard host read must be exposed in this fixture')
+ assert.equal(taskCalls.length,2,'expect one tool-selecting request and one result request')
+ assertNoReceiptPath(taskCalls[0],'before an explicit read the provider must not have the receipt path')
+ assert.ok(!JSON.stringify(taskCalls[0]).includes(nextAction),'before its tool result the model fixture cannot know the action')
+ assert.ok(!taskCalls[0].tools?.some(tool=>tool.name==='memory_recall'),'handover authorization must not expose private recall')
+ const taskEvents=counts().filter(e=>e.seq>beforeTaskSeq)
+ assert.equal(taskEvents.filter(e=>e.type==='tool/call').length,1,'exactly one explicitly requested tool call')
+ const results=taskCalls[1].messages?.findLast(entry=>entry.role==='user')?.content
+ const result=results?.find(part=>part.type==='tool_result'&&part.tool_use_id===continuityToolId)
+ assert.ok(result&&!result.is_error,'native file view must actually return a result')
+ assert.match(JSON.stringify(result.content),new RegExp(nextAction))
+ assert.doesNotMatch(JSON.stringify(result.content),/WORKSPACE_COPY_DO_NOT_READ/)
+ await page.getByText('合成下一步：'+nextAction,{exact:true}).waitFor({timeout:6000})
+ assert.deepEqual(readFileSync(continuityFile),selectedBytes)
+ assert.deepEqual(readFileSync(copyPath),copyBytes)
+ assert.equal((await receiptOf(sid)).receipt,null,'a normal host view is not an automatic handover receipt')
+
+ const beforePlain=seen.length
+ const beforePlainSeq=counts().at(-1).seq
+ const plain=await say('这次只聊一句普通的话，不需要看文件。')
+ assert.equal(seen.length,beforePlain+1,'no additional provider round trip for a routine turn')
+ assert.ok(!counts().some(e=>e.seq>beforePlainSeq&&e.type==='tool/call'),'no automatic reread')
+ // Prior tool results may naturally remain in message history. Only check fresh
+ // projection/system channels, request count, tool events and reminder state.
+ assert.ok(!JSON.stringify([plain.system,plain.messages?.filter(m=>m.role==='system'),plain.tools]).includes(nextAction))
+ assert.deepEqual(await reminderStatus(sid),{seq:null},'no repeating reminder for the viewed compaction')
+ await hint.waitFor({state:'hidden',timeout:3000})
+ assert.equal((await receiptOf(sid)).receipt,null)
+ console.log('WEB_EXPLICIT_CONTINUITY_OK: exact registered file selected once; next step derived from tool result, no background reread, repeated reminder, or fresh evidence injection')
 
  console.log(JSON.stringify({version,realCompactions:traces,explicitWorkAccepted:true,configuredRootBeatsWorkspaceCopy:true,visibleReminderPerCompaction:2,ordinaryAndSpecificWorkBeforeViewNoAutomaticExcerpts:true,externalProviderRequests:0}))
 
