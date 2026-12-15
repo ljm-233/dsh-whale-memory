@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFile,spawn} from 'node:child_process'
 import {createServer} from 'node:http'
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
@@ -22,6 +22,9 @@ mkdirSync(cwd,{recursive:true})
 // file-view permission can be tested without broadening it.
 const catalogRoot=join(cwd,'已登记的工作资料 #100%')
 mkdirSync(join(catalogRoot,'db'),{recursive:true})
+const useRootAlias=process.env.WHALE_TEST_HANDOVER_ROOT_ALIAS==='1'
+const aliasName='登记目录入口 #100%'
+const configuredRoot=useRootAlias?join(cwd,aliasName):catalogRoot
 const seen=[]
 const inlineInput='WEB_INLINE_CODE_SPLIT'
 const continuityInput='只查看登记 INDEX 的下一步编号，再报告结果。'
@@ -62,6 +65,7 @@ const listen=(srv)=>new Promise((ok,fail)=>{srv.once('error',fail);srv.listen(0,
 const until=async(fn)=>{for(let i=0;i<80;i++){const r=await fn();if(r)return r;await sleep(200)}throw new Error('isolated readiness timeout')}
 let browser,page,child,shutdown
 try{
+ if(useRootAlias) symlinkSync(catalogRoot,configuredRoot,process.platform==='win32'?'junction':'dir')
  await listen(mock)
  const relay='http://127.0.0.1:'+mock.address().port
  const env={HOME:home,PATH:process.env.PATH,LANG:'C.UTF-8',TERM:'dumb',TZ:'UTC',DSH_HOME:dshHome,
@@ -77,7 +81,7 @@ try{
  writeFileSync(join(cwd,'INDEX.md'),'WORKSPACE_COPY_DO_NOT_READ\n')
  mkdirSync(join(cwd,'db'));writeFileSync(join(cwd,'db','HANDOVER.md'),'HANDOVER_NAV_CHECK_ONLY\n')
  const config={memoryCardEnabled:false,moodEnabled:false,moodChatLine:false,privateContextSessionIds:[],
-  compactionHandoverEnabled:true,compactionHandoverSessionIds:[],compactionHandoverRoot:catalogRoot,
+  compactionHandoverEnabled:true,compactionHandoverSessionIds:[],compactionHandoverRoot:configuredRoot,
   compactionHandoverCatalog:[{role:'guide',path:'INDEX.md'},{role:'handover',path:'db/HANDOVER.md',section:'当前状态'}],
   archive:{enabled:false,notify:false},night:{enabled:false},diary:{enabled:false},backup:{enabled:false}}
  const patch=extra=>writeFileSync(join(profile,'cordis.patch.yml'),
@@ -146,10 +150,17 @@ try{
  const receiptPane=page.getByRole('complementary',{name:'工作文件读取诊断'})
  const receiptPath='/dsh-whale-memory/work-file-receipt?session='
  const receiptOf=session=>page.evaluate(async url=>(await fetch(url)).json(),receiptPath+session)
- const registeredRoot=JSON.stringify(realpathSync.native(catalogRoot)).slice(1,-1)
+ const encodePath=path=>JSON.stringify(path).slice(1,-1)
+ const registeredRoot=encodePath(realpathSync.native(catalogRoot))
+ const canonicalParentAlias=join(realpathSync.native(cwd),aliasName)
+ const configuredAliases=useRootAlias?[...new Set([configuredRoot,canonicalParentAlias])].map(encodePath):[]
+ const receiptPaths=[registeredRoot,...configuredAliases]
  const workspaceCopies=[join(cwd,'INDEX.md'),join(cwd,'db','HANDOVER.md')]
  const assertNoWorkspaceCopy=text=>workspaceCopies.forEach(path=>assert.ok(!text.includes(path),'must not resolve to workspace copy'))
- const assertNoReceiptPath=(value,explanation)=>assert.ok(!JSON.stringify(value).includes(registeredRoot),explanation)
+ const assertNoReceiptPath=(value,explanation)=>{
+   const wire=JSON.stringify(value)
+   assert.ok(receiptPaths.every(path=>!wire.includes(path)),explanation)
+ }
  const reminderStatus=session=>page.evaluate(async id=>{
   const r=await fetch('/dsh-whale-memory/handover-reminder?session='+encodeURIComponent(id))
   return r.ok?await r.json():{http:r.status}
@@ -280,6 +291,15 @@ try{
      const registeredGuide=join(catalogRoot,'INDEX.md')
      const originalGuide=readFileSync(registeredGuide)
      const snapshot=await receiptOf(sid)
+     if(useRootAlias){
+       assert.notEqual(realpathSync.native(configuredRoot),canonicalParentAlias)
+       assert.equal(realpathSync.native(configuredRoot),realpathSync.native(catalogRoot))
+       assert.deepEqual(snapshot.receipt.files.map(({resolvedPath})=>resolvedPath),[
+         realpathSync.native(registeredGuide),realpathSync.native(join(catalogRoot,'db','HANDOVER.md')),
+       ])
+       const receiptWire=JSON.stringify(snapshot.receipt)
+       assert.ok(configuredAliases.every(path=>!receiptWire.includes(path)),'receipt must show the actual root, not the configured alias')
+     }
      assert.deepEqual(snapshot.receipt.files.map(({path,scope,bytes})=>[path,scope,bytes]),[
        ['INDEX.md','prefix',originalGuide.length],
        ['db/HANDOVER.md','section-snapshot',readFileSync(join(catalogRoot,'db','HANDOVER.md')).length],
@@ -333,6 +353,8 @@ try{
  console.log('WEB_INLINE_CODE_SPLIT_OK: three visible bubbles, two native code elements, no raw delimiters')
  assertNoReceiptPath(seen,'absolute receipt paths must not reach any provider request')
  console.log('WEB_RECEIPT_PROVENANCE_OK: original recorded bytes unchanged after file edit, no absolute registered path in command events or provider payloads')
+ if(useRootAlias) console.log('WEB_RECEIPT_ROOT_ALIAS_OK:',process.platform==='win32'?'NTFS junction':'POSIX symlink analogue',
+   'receipt shows canonical source, not configured alias or same-name copy; before explicit file read neither absolute path enters provider payloads')
 
  // Keep this after the receipt-only checks: a separately requested host read can
  // naturally expose its own argument and output in tool history, unlike a receipt.
