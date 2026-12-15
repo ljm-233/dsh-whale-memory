@@ -112,11 +112,15 @@ export function scoreRuns(rows) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  let problem = 'cannot read input.'
   try {
-    const input = JSON.parse(readFileSync(process.argv[2] ?? 0, 'utf8'))
+    const source = readFileSync(process.argv[2] ?? 0, 'utf8')
+    problem = 'input is not valid JSON.'
+    const input = JSON.parse(source)
+    problem = 'invalid normalized evidence.'
     console.log(JSON.stringify(scoreRuns(input), null, 2))
-  } catch (error) {
-    console.error('Unable to score acceptance evidence:', error.message)
+  } catch {
+    console.error('Unable to score acceptance evidence:', problem)
     process.exitCode = 2
   }
 }
