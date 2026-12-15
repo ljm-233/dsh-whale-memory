@@ -9,6 +9,56 @@ const usageFields = ['input', 'cacheHit', 'cacheMiss', 'output']
 const count = (x) => Number.isSafeInteger(x) && x >= 0
 const member = (list, value) => list.includes(value)
 
+// Optional per-turn timeline. Tuple order is authoritative, ids are local
+// integers. Never accept tool arguments, output contents or reasoning text.
+const marks = ['handover', 'voice', 'index', 'git']
+function scoreOrderedProgress(row) {
+  const invalid = () => { throw new Error('Invalid ordered acceptance evidence') }
+  const events = row.progressEvents
+  if (!Array.isArray(events) || !events.length || events.length > 4096) invalid()
+  const seen = new Set(), pending = new Set(), evidence = new Set()
+  let repeats = 0, before = 0, failedAfter = 0, startsAfter = 0
+  const goals = () => row.case === 'resume'
+    ? marks.slice(0, 3).filter(k => evidence.has(k)).length
+    : Number(row.case === 'ownership' && evidence.has('git'))
+  for (const [i, e] of events.entries()) {
+    if (!Array.isArray(e)) invalid()
+    const [kind, id] = e
+    if (i === events.length - 1) {
+      if (kind !== 'end' || e.length !== 2 || id !== row.status) invalid()
+    } else if (kind === 'repeat' && e.length === 1) {
+      repeats++
+      before = goals()
+      failedAfter = startsAfter = 0
+    } else if (kind === 'start' && e.length === 2 && count(id) && !seen.has(id)) {
+      seen.add(id); pending.add(id)
+      if (repeats) startsAfter++
+    } else if (kind === 'failed' && e.length === 2 && pending.delete(id)) {
+      if (repeats) failedAfter++
+    } else if (kind === 'ok' && e.length >= 2 && e.length <= 6 && pending.delete(id)) {
+      for (const mark of e.slice(2)) {
+        if (!marks.includes(mark)) invalid()
+        evidence.add(mark)
+      }
+    } else invalid()
+  }
+  if (seen.size !== row.toolCalls || Boolean(repeats) !== row.loopObserved
+      || files.some((path, i) => evidence.has(marks[i]) !== row.readFiles.includes(path))
+      || evidence.has('git') !== row.gitVerified) invalid()
+  // This is observed evidence, not a judgement about a model's reasoning.
+  const fresh = goals() - before
+  const state = row.case === 'idle' ? 'not-applicable'
+    : !repeats ? 'no-repeat'
+    : fresh ? 'new-evidence'
+    : before === (row.case === 'resume' ? 3 : 1) ? 'already-covered'
+    : pending.size ? 'pending'
+    : before ? 'earlier-only' : 'no-evidence'
+  return { state, repeats, pending: pending.size,
+    newAfterLast: repeats ? fresh : null,
+    failuresAfterLast: repeats ? failedAfter : null,
+    startsAfterLast: repeats ? startsAfter : null }
+}
+
 export function scoreCase(row) {
   if (!member(arms, row?.arm) || !member(cases, row?.case)
       || !member(['warm', 'cold', 'unknown'], row.cache)
@@ -35,7 +85,8 @@ export function scoreCase(row) {
   ]))
   return { arm, case: row.case, cache, status, confirmed, fileHits, toolCalls, firstToolMs,
     stalledWithoutTool: loopObserved && status !== 'completed' && toolCalls === 0,
-    loopObserved, requests: row.requests.length, usage }
+    loopObserved, requests: row.requests.length, usage,
+    ...(row.progressEvents === undefined ? {} : { progress: scoreOrderedProgress(row) }) }
 }
 
 export function scoreRuns(rows) {
@@ -49,6 +100,12 @@ export function scoreRuns(rows) {
     if (row.confirmed) summary.completedWithEvidence++
     if (row.status === 'timeout') summary.timeouts++
     if (row.stalledWithoutTool) summary.stalledWithoutTool++
+    if (row.progress) {
+      const counts = summary.progress ??= { measured: 0 }
+      counts.measured++
+      const state = row.progress.state
+      counts[state] = (counts[state] ?? 0) + 1
+    }
     groups.set(key, summary)
   }
   return { groups: Array.from(groups.values()), rows: scored }
