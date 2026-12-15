@@ -111,6 +111,54 @@ test('two profiles isolate manual backfill and scheduled diaries from other spac
   }
 })
 
+test('a missed diary is not a success; a later tick can write and failed backfill preserves it', async t => {
+  const { root, keep } = diaryFixture(t, 'whale-diary-empty-')
+  const config = { diary: { enabled: true, hour: 22 }, privateContextSessionIds: ['approved'], night: { enabled: false } }
+  const cfg = createConfigView({ config, profileDir: root })
+  const db = keep(openMemory({ ...cfg, config, space: cfg.activeSpace }))
+  cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
+  const day = '2026-12-31'
+  const source = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
+    .run('default', 'SYNTHETIC_SOURCE', '', +new Date(day + 'T10:00:00'))
+  db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(source.lastInsertRowid, 'approved')
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: +new Date(day + 'T21:49:00') })
+  const tick = async () => { t.mock.timers.tick(600000); await new Promise(setImmediate) }
+  const snapshot = () => [
+    db.prepare('SELECT * FROM scoped_diary').all(), db.prepare('SELECT * FROM diary_source_scope').all(),
+  ]
+  let calls = 0, writes = 0
+  const replies = [null, 'VALID_DIARY', '   ', null]
+  const diary = createDiary({
+    db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds,
+    diaryGeneration: cfg.diaryGeneration, bumpStat() { ++writes }, clamp,
+    askModel: async () => replies[calls++],
+  })
+  const heartbeat = createHeartbeat({ cfg, db, ...diary, nightly: {}, backupNow() {}, bumpStat() {} })
+  try {
+    await tick() // 21:59
+    assert.equal(calls, 0)
+    await tick() // 22:09, no model
+    assert.equal(calls, 1)
+    assert.equal(writes, 0)
+    assert.deepEqual(snapshot(), [[], []])
+    await tick() // 22:19, model available
+    const saved = snapshot()
+    assert.equal(saved[0][0].text, 'VALID_DIARY')
+    assert.equal(saved[1][0].approval, cfg.diaryApproval())
+    await tick()
+    assert.equal(calls, 2, 'valid diary suppresses further scheduled calls')
+    const failed = await diary.writeDiary(day, { force: true })
+    assert.deepEqual(failed, { written: false, day, reason: 'model-empty-or-unavailable' })
+    let allowed = true
+    const pending = diary.writeDiary(day, { force: true, requestAllowed: () => allowed })
+    allowed = false
+    assert.equal((await pending).reason, 'not-authorized', 'revocation takes precedence over an empty reply')
+    assert.equal(calls, 4)
+    assert.equal(writes, 1)
+    assert.deepEqual(snapshot(), saved)
+  } finally { heartbeat.dispose() }
+})
+
 test('pending diary entries remain cancelled across permission and space changes', async t => {
   const { root, keep } = diaryFixture(t, 'whale-diary-generation-')
   const config = { space: 'default', diary: { enabled: true }, privateContextSessionIds: ['approved'] }

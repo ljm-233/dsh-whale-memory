@@ -51,9 +51,20 @@ PowerShell 同样可用，路径参数替换为你的实际 profile 目录。默
 
 ### 开发时检查运行中的 Web 插件
 
-在源码检出里运行 `bash scripts/verify.sh`（默认只访问本机 `127.0.0.1:3080`；
-可用 `WHALE_VERIFY_PORT` 指定其他本机端口）。源码能导入不等于宿主已经加载；
-要确认运行中的插件，请看经过鉴权且响应正常的 `selfcheck`。
+**Linux / macOS 完整检查**：在源码检出里运行 `bash scripts/verify.sh`，需要 Bash、Node.js
+和 npm。它检查源码能否导入、Web 端点，以及可运行的测试。
+
+**Windows 原生 PowerShell 的端点检查**：已安装 Node.js 时，从源码根目录运行：
+
+```powershell
+node scripts/verify-endpoints.mjs
+$LASTEXITCODE
+```
+
+退出码 `0` 表示 `status`、`selfcheck`、`mood` 三个端点符合预期；`1` 表示有失败；`2` 表示无失败但还有端点未验证。这不是全量检查，不检查源码导入，也不运行测试或宿主集成。
+
+两种方式的端点检查默认只访问本机 `127.0.0.1:3080`，可用 `WHALE_VERIFY_PORT`
+指定其他本机端口。源码能导入不等于宿主已经加载；要确认运行中的插件，请看经过鉴权且响应正常的 `selfcheck`。
 
 指定本机 DSH 已有的拥有者会话时，可在自己的终端环境中设置
 `WHALE_VERIFY_COOKIE`（Cookie 请求头的值），不要把它通过聊天、issue 或日志分享。
@@ -64,4 +75,4 @@ DSH 集成测试单列为未运行。只设置 `WHALE_DSH_BIN` 还不够：两�
 测试环境装好 Playwright 和 Chromium。在独立测试目录准备它们；若依赖装在源码检出之外，
 把该测试目录的 `node_modules` 加入 `NODE_PATH`，再运行脚本。版本和安装步骤以
 [CI 的 Web 验收任务](https://github.com/ljm-233/dsh-whale-memory/blob/main/.github/workflows/portable.yml) 为准；不需要修改米鱼现役 profile。
-退出码：0 全部通过，1 有失败，2 尚有未验证的项目。
+完整脚本退出码：0 全部通过，1 有失败，2 尚有未验证的项目。

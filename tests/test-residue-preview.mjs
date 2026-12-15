@@ -33,9 +33,20 @@ test('preview counts candidates, preserves replies and scopes without exposing b
   assert.equal(result.distinctUserTexts,6)
   assert.equal(result.scopedEntries,8)
   assert.equal(result.withAssistant,6)
+  assert.deepEqual(result.provenance, {
+    authority:'unavailable', unknownRows:7, verifiedGeneratedRows:null,
+  })
   assert.equal(result.prefixes[0].withoutAssistant,1)
   assert.doesNotMatch(r.stdout,/ONLY_USER_FIXTURE|NORMAL_ASSISTANT_FIXTURE|OTHER_SPACE_FIXTURE|snapshot\.db/)
-  assert.equal(JSON.parse(invoke(p,'alt').stdout).matchedRows,1)
+  const another=JSON.parse(invoke(p,'alt').stdout)
+  assert.equal(another.matchedRows,1)
+  assert.deepEqual(another.provenance, {
+    authority:'unavailable', unknownRows:1, verifiedGeneratedRows:null,
+  })
+  const empty=JSON.parse(invoke(p,'unused').stdout)
+  assert.deepEqual(empty.provenance, {
+    authority:'unavailable', unknownRows:0, verifiedGeneratedRows:null,
+  })
   assert.deepEqual(readFileSync(p),before)
   assert.deepEqual(readdirSync(dirname(p)),['snapshot.db'])
   writeFileSync(p+'-wal','fixture—not a detached snapshot')
