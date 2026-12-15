@@ -134,14 +134,14 @@ try{
  await editor.fill('WEB_RECALL_SETUP',{timeout:8000})
  await editor.press('Enter')
  await page.getByText('DSH_MOCK_OK',{exact:true}).first().waitFor({timeout:16000})
- const locator=()=> {
+ const locator=(marker='WEB_RECALL_SETUP')=> {
    const sr=join(dshHome,'sessions')
    if(!existsSync(sr))return
    const files=readdirSync(sr,{recursive:true,withFileTypes:true}).filter(x=>x.isFile()&&x.name==='session.v4.jsonl.zstd')
    for(const f of files){
       const rows=zstdDecompressSync(readFileSync(join(f.parentPath,f.name)),{maxOutputLength:4_000_000})
         .toString().trim().split('\n').map(JSON.parse)
-      if(rows.some(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data?.content?.some(x=>x.text==='WEB_RECALL_SETUP')))
+      if(rows.some(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data?.content?.some(x=>x.text===marker)))
         return {sid:rows[0].id,events:rows}
    }
  }
@@ -183,7 +183,25 @@ try{
    assert.match(denied.data.text,/没有获准/)
    assert.equal(seen.length,before)
  }
- patch({compactionHandoverSessionIds:[sid]})
+ const conversation=id=>page.locator('[data-conversation-session="'+id+'"]:visible').first()
+ const selectSession=async id=>{
+   await page.locator('[data-row-key="session:'+id+'"]:visible').first().click({timeout:8000})
+   await conversation(id).waitFor({state:'visible',timeout:8000})
+ }
+ const otherSetup='WEB_RECEIPT_OTHER_SESSION'
+ await page.getByRole('button',{name:/^New Session$/i}).first().click({timeout:8000})
+ await conversation(sid).waitFor({state:'hidden',timeout:8000})
+ await editor.fill(otherSetup);await editor.press('Enter')
+ const {sid:otherSid}=await until(()=>{
+   const loaded=locator(otherSetup)
+   return loaded?.events.some(event=>event.type==='turn/end')?loaded:null
+ })
+ assert.notEqual(otherSid,sid,'the Web view must open a real second session')
+ assert.match(otherSid,/^session-[a-f0-9-]+$/i)
+ await conversation(otherSid).waitFor({state:'visible',timeout:8000})
+ await selectSession(sid)
+ const grants=[sid,otherSid]
+ patch({compactionHandoverSessionIds:grants})
  {
    await until(async()=>/未找到最近成功/.test((await slash('/whale-handover')).data.text))
    assert.equal((await status())?.context?.approvedContextSessions,0)
@@ -226,7 +244,7 @@ try{
      patch({compactionHandoverSessionIds:[]})
      await hint.waitFor({state:'hidden',timeout:8500})
      assert.deepEqual(await reminderStatus(sid),{seq:null})
-     patch({compactionHandoverSessionIds:[sid]})
+     patch({compactionHandoverSessionIds:grants})
      await hint.getByRole('button',{name:'查看交接'}).waitFor({timeout:8500})
      assert.equal(seen.length,callsAfterCompact)
    }
@@ -311,16 +329,42 @@ try{
      assert.doesNotMatch(await receiptPane.innerText(),/HANDOVER_TASK|INDEX_NAV_CHECK_ONLY/)
      assertNoWorkspaceCopy(await receiptPane.innerText())
      if(block===1){
-       await receiptPane.getByRole('button',{name:'关闭读取诊断'}).click()
-       await receiptPane.getByRole('button',{name:'查看实际读取路径'}).click()
-       await receiptPane.getByText(realpathSync.native(join(catalogRoot,'INDEX.md')),{exact:true}).waitFor({timeout:5000})
-       assert.deepEqual(await receiptOf(sid),snapshot,'re-opening diagnostics must not read the changed file')
+       // Same host and grant: reload leaves the panel collapsed, but the actual read remains valid.
+       const beforeReload=seen.length
+       const beforeReloadSeq=counts().at(-1).seq
+       await page.reload({waitUntil:'domcontentloaded'})
+       await conversation(sid).waitFor({state:'visible',timeout:12000})
+       await page.getByText('压缩交接 #'+c.endSeq+'（只读）',{exact:false}).first().waitFor({timeout:12000})
+       const reveal=receiptPane.getByRole('button',{name:'查看实际读取路径'})
+       await reveal.waitFor({state:'visible',timeout:8500})
+       assert.equal(await receiptPane.locator('code').count(),0,'reload must not automatically display paths')
+       await reveal.click()
+       const realGuide=realpathSync.native(registeredGuide)
+       await receiptPane.getByText(realGuide,{exact:true}).waitFor({timeout:5000})
+       assert.deepEqual(await receiptOf(sid),snapshot,'reopening must use the original receipt, not the changed file')
+
+       // Both real sessions have the same unchanged grant snapshot; B has performed no handover.
+       const [bStatus]=await Promise.all([page.waitForResponse(response=>{
+         const url=new URL(response.url())
+         return url.origin===origin&&url.pathname==='/dsh-whale-memory/handover-reminder'&&url.searchParams.get('session')===otherSid
+           &&response.request().headers()['x-whale-receipt-check']==='1'&&response.ok()
+       },{timeout:8500}),selectSession(otherSid)])
+       assert.deepEqual(await bStatus.json(),{seq:null,receiptSeq:null,receiptRevision:null})
+       assert.deepEqual(await receiptOf(otherSid),{receipt:null})
+       assert.equal(await receiptPane.count(),0,'the second session must not show the first receipt')
+       assert.equal(await page.getByText(realGuide,{exact:true}).count(),0)
+       assert.deepEqual(await receiptOf(sid),snapshot,'switching views must not revoke a still-valid read')
+       await selectSession(sid)
+       assert.equal(seen.length,beforeReload,'reload, reopen and navigation must not reach the model')
+       assert.ok(!counts().some(e=>e.seq>beforeReloadSeq&&['command/run','command/done','turn/start','tool/call','request/header'].includes(e.type)),
+         'reopening must not execute the command or start a native read')
        writeFileSync(registeredGuide,originalGuide)
+       console.log('WEB_RECEIPT_LIVE_NAVIGATION_OK: reload reopens the same receipt on demand, not in the second real session')
      }else{
        patch({compactionHandoverSessionIds:[]})
        await receiptPane.waitFor({state:'hidden',timeout:8500})
        assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
-       patch({compactionHandoverSessionIds:[sid]})
+       patch({compactionHandoverSessionIds:grants})
        await until(async()=>/本轮已查看/.test((await slash('/whale-handover')).data.text))
        assert.deepEqual(await page.evaluate(async url=>(await fetch(url)).json(),receiptPath+sid),{receipt:null})
        await page.reload({waitUntil:'domcontentloaded'})
