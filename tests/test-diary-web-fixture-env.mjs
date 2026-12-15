@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { win32 } from 'node:path'
-import { diaryWebFixtureEnvironment } from './helpers/diary-web-fixture-env.mjs'
+import { diaryFixtureWorkspaceAction, diaryWebFixtureEnvironment } from './helpers/diary-web-fixture-env.mjs'
 
 const relay='http://127.0.0.1:17898'
 const names=['OPENAI_API_KEY','GITHUB_TOKEN','NODE_AUTH_TOKEN','HTTPS_PROXY']
@@ -46,4 +46,22 @@ test('POSIX fixture does not retain the caller home, proxies or provider config'
   assert.equal(env.TMPDIR,'/tmp/fixture temp')
   assert.equal(env.EMBED_URL,relay)
   for(const key of [...names,'USERPROFILE','Path']) assert.equal(Object.hasOwn(env,key),false)
+})
+
+test('fixed Choose workspace aria-label does not imply an unselected workspace',()=>{
+  const base={expected:'Default workspace',allowCreate:true}
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'Default workspace'}),'keep')
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'Choose workspace'}),'open-picker')
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'Choose workspace',opened:true,hasSaved:true,hasAdd:true}),'choose-saved')
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'Choose workspace',opened:true,hasAdd:true}),'open-add')
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'Choose workspace',opened:true,hasDialog:true}),'adopt-owned')
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'other',opened:true,hasDialog:true}),'unverified')
+})
+test('restart must reuse known workspace and cannot fall back to a new folder',()=>{
+  const base={expected:'fixture-reviewed-home',allowCreate:false,opened:true}
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'fixture-reviewed-home'}),'keep')
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'Choose workspace',hasSaved:true}),'choose-saved')
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'Choose workspace',hasDialog:true,hasAdd:true}),'wait')
+  assert.equal(diaryFixtureWorkspaceAction({...base,label:'different',hasSaved:true}),'unverified')
+  assert.equal(diaryFixtureWorkspaceAction({...base,expected:undefined,label:'Choose workspace',hasSaved:true}),'unverified')
 })

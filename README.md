@@ -44,6 +44,8 @@
 
 维护者可从仓库根目录运行 `npm test` 和 `npm run test:portable`。提交问题时附上插件、DSH 和连接器的版本，以及脱敏后的复现步骤。不要上传 SQLite、完整会话、令牌或私密文件。想了解技术设计，读 [重写设计](docs/redesign.md) 和 [变更记录](CHANGELOG.md)。维护 CI 见 [跨平台验收](docs/ci.md)。可选插件另见 [群语料](corpus/README.md) 和 [主动消息](proactive/README.md)。
 
+历史条目里疑似混入提示文本时，见[历史注入前缀的只读预览](docs/injection-residue-preview.md)。预览只数候选，不据此清理记忆。
+
 ## 许可证
 
 此版本的鲸娘记忆及仓库自有配套插件按 **GPL-3.0-only** 分发，见 [LICENSE](LICENSE)。原有版权及 MIT 声明保留在 [NOTICE](NOTICE)；已按 MIT 发布的旧版本不受这次变更影响。上游 QQ 连接器的版权和原许可不变，分别见 [dsh-im](contrib/dsh-im/LICENSE.upstream) 和 [dsh-qqbot](contrib/dsh-qqbot/LICENSE.upstream)。

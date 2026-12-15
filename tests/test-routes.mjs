@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { apply } from '../lib/index.mjs'
+import { dayKeyOf } from '../lib/shared.mjs'
 
 const profileDir = mkdtempSync(join(tmpdir(), 'wm-routes-'))
 const dir = join(profileDir, 'whale-memory')
@@ -209,7 +210,7 @@ const post = (path, body, { query = '', raw, peer = routePeer, beforeEnd } = {})
   assert.equal(empty.status, 200)
   assert.equal(empty.body.total, 0, '一开始没有日记')
 
-  // 强制写一篇：测试环境里没有模型，走的是兜底文案
+  // 先模拟无模型，再用本地假模型生成正文。
   const diaryPath = '/dsh-whale-memory/diary'
   for (const raw of ['{broken', '[]', 'null', '{"day":"2026-02-30"}', '{"day":null}']) {
     assert.equal((await post(diaryPath, {}, { raw })).status, 400)
@@ -217,20 +218,40 @@ const post = (path, body, { query = '', raw, peer = routePeer, beforeEnd } = {})
   const oversized = JSON.stringify({ note: '字'.repeat(22000) })
   assert.equal((await post(diaryPath, {}, { raw: oversized })).status, 413)
   assert.equal((await call(diaryPath)).body.total, 0, 'invalid input must not generate a diary')
-  const written = await post('/dsh-whale-memory/diary', {})
+  const day = dayKeyOf(new Date(now))
+  const missing = await post(diaryPath, { day })
+  assert.deepEqual(missing, { status: 200, body: { written: false, day, reason: 'model-empty-or-unavailable' } })
+  assert.equal((await call(diaryPath)).body.total, 0)
+  modelStream = async function* () { yield { type: 'text-delta', text: 'VALID_DIARY' } }
+  const written = await post(diaryPath, { day })
   assert.equal(written.status, 200)
   assert.equal(written.body.written, true)
   assert.match(written.body.day, /^\d{4}-\d{2}-\d{2}$/)
-  assert.ok(written.body.text.length > 0, '兜底也要写点东西，不能空')
+  assert.equal(written.body.text, 'VALID_DIARY')
 
   const list = await call('/dsh-whale-memory/diary')
   assert.equal(list.body.total, 1)
   assert.equal(list.body.items[0].day, written.body.day)
   assert.equal(list.body.items[0].text, written.body.text)
 
-  // 同一天再写一次：会覆盖，不会多出一条
+  // A failed force-write must not replace the previous entry or claim success.
+  for (const stream of [
+    async function* () { yield { type: 'text-delta', text: '  \n\t' } },
+    async function* () {
+      yield { type: 'text-delta', text: 'PARTIAL' }
+      throw new Error('fixture: interrupted stream')
+    },
+  ]) {
+    modelStream = stream
+    assert.deepEqual(await post(diaryPath, { day }), missing)
+    assert.deepEqual((await call(diaryPath)).body, list.body)
+  }
+  // 同一天再写一次：有正文才覆盖，不会多出一条
+  modelStream = async function* () { yield { type: 'text-delta', text: 'UPDATED_DIARY' } }
   const again = await post('/dsh-whale-memory/diary', { day: written.body.day })
+  modelStream = undefined
   assert.equal(again.body.written, true)
+  assert.equal(again.body.text, 'UPDATED_DIARY')
   assert.equal((await call('/dsh-whale-memory/diary')).body.total, 1, '一天只有一篇')
 
   // 状态里能看到日记条数

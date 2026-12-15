@@ -40,3 +40,19 @@ export function diaryWebFixtureEnvironment({
   }
   return env
 }
+
+// Stock RC.2 keeps the trigger's accessible name even after a workspace is active.
+export function diaryFixtureWorkspaceAction({
+  label, expected, opened = false, hasSaved = false, hasDialog = false, hasAdd = false,
+  allowCreate = false,
+}) {
+  const current = label?.trim()
+  if (!expected) return 'unverified'
+  if (current === expected) return 'keep'
+  if (current && current !== 'Choose workspace') return 'unverified'
+  if (!opened) return 'open-picker'
+  if (hasSaved) return 'choose-saved'
+  if (allowCreate && hasDialog) return 'adopt-owned'
+  if (allowCreate && hasAdd) return 'open-add'
+  return 'wait'
+}

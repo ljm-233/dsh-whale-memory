@@ -226,5 +226,69 @@ const fakeEmbed = async (texts) => texts.map(() => Float32Array.from({ length: 5
   } finally {db.close()}
 }
 
+// CLI target choice is checked without opening any database, including for --dry-run.
+{
+  const { rmSync } = await import('node:fs')
+  const { spawnSync } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const root = mkdtempSync(join(tmpdir(), 'tidy-cli-target-'))
+  const file = fileURLToPath(new URL('../scripts/memory-tidy.mjs', import.meta.url))
+  const fakeDb = join(root, 'fake library.db')
+  const fakeDir = join(root, 'fictional directory')
+  const fakeConfig = join(root, 'should-not-be-read.yml')
+  const ioCanary = 'data:text/javascript,' + encodeURIComponent([
+    "import fs from 'node:fs'",
+    "import { syncBuiltinESMExports } from 'node:module'",
+    "for (const method of ['readFileSync', 'existsSync']) {",
+    "  const orig = fs[method]",
+    "  fs[method] = function (path, ...opts) {",
+    "    if (typeof path === 'string' && path.startsWith(process.env.DSH_HOME))",
+    "      process.stderr.write('TIDY_FIXTURE_IO:' + method + '\\n')",
+    "    return orig.call(this, path, ...opts)",
+    "  }",
+    "}",
+    "syncBuiltinESMExports()",
+  ].join('\n'))
+  const invoke = (...args) => spawnSync(process.execPath, ['--import', ioCanary, file, ...args], {
+    env: { ...process.env, DSH_HOME: root, HOME: root, USERPROFILE: root },
+    cwd: root, encoding: 'utf8', timeout: 5000,
+  })
+  try {
+    for (const [label, args] of [
+      ['未指定库', ['--config', fakeConfig]],
+      ['预览也需显式库', ['--dry-run', '--config', fakeConfig]],
+      ['--db 缺值', ['--db']],
+      ['--db 后是选项', ['--db', '--dry-run']],
+      ['--db 空白值', ['--db', ' ']],
+      ['--db 重复', ['--db', fakeDb, '--db', fakeDir]],
+      ['其他参数缺值', ['--db', fakeDb, '--config', '--dry-run']],
+      ['其他参数重复', ['--db', fakeDb, '--hot-max', '2', '--hot-max', '3']],
+      ['多余位置参数', ['--db', fakeDb, fakeDir]],
+      ['未知参数', ['--db', fakeDb, '--bad-option']],
+      ['--min-w 不是数字', ['--db', fakeDb, '--config', fakeConfig, '--min-w', 'not-a-number']],
+      ['--hot-max 不是有限数', ['--db', fakeDb, '--config', fakeConfig, '--hot-max', 'Infinity']],
+    ]) {
+      const r = invoke(...args)
+      check('CLI ' + label + '：在访问配置与目标路径前退出',
+        r.status === 2 && !r.stdout && /必须显式指定 --db/.test(r.stderr) &&
+        !/TIDY_FIXTURE_IO/.test(r.stderr), r.stderr?.trim())
+    }
+    for (const [target, expected] of [[fakeDb, fakeDb], [fakeDir, join(fakeDir, 'memory.db')]]) {
+      const r = invoke('--db', target, '--config', fakeConfig, '--dry-run')
+      check('CLI 显式文件或目录不存在时不读 profile 配置',
+        r.status === 2 && r.stderr?.includes('找不到记忆库：' + expected) &&
+        /TIDY_FIXTURE_IO:existsSync/.test(r.stderr) &&
+        !/TIDY_FIXTURE_IO:readFileSync/.test(r.stderr), r.stderr?.trim())
+    }
+    const numeric = invoke('--db', fakeDb, '--min-w', '-2.25', '--hot-max', '4.75', '--dry-run')
+    check('CLI 有限负数和小数保留原来取值行为',
+      numeric.status === 2 && numeric.stderr?.includes('找不到记忆库：' + fakeDb) &&
+      !/TIDY_FIXTURE_IO:readFileSync/.test(numeric.stderr), numeric.stderr?.trim())
+    check('有限阈值继续按原规则夹边界、取整',
+      numCfg('-2.25', HOT_PROMOTE_WEIGHT, 0, 20) === 0 &&
+      numCfg('4.75', HOT_ZONE_MAX, 1, 200, true) === 5)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
 console.log(`\n${pass} 通过，${fail} 失败`)
 process.exit(fail === 0 ? 0 : 1)
