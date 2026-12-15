@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { listFacts } from '../lib/core/facts.mjs'
+import { listFacts, recentConflicts } from '../lib/core/facts.mjs'
 import { openMemory } from '../lib/core/schema.mjs'
 import { createWriter } from '../lib/writer.mjs'
 
@@ -18,10 +18,11 @@ function fixture(t, embed, admit) {
   t.after(() => { db.close(); rmSync(dir, { recursive:true, force:true }) })
   const writer = createWriter({ db, space: () => scope, embed, admit })
   let seq = 0
-  const flush = (text, space = 'default') => {
+  const flush = (text, space = 'default', assistant = '') => {
     scope = space
     const id = String(++seq)
     writer.setUser(text, '', id)
+    if (assistant !== '') writer.setAssistant(assistant, id)
     return writer.flush(id)
   }
   return { db, writer, flush, facts: (space) => listFacts(db, { space }).map(x => x.f) }
@@ -106,4 +107,58 @@ test('a queued turn failing during graceful close does not lose the next complet
   slow.reject(new Error('late mock vector failure'))
   await Promise.all([a,b])
   assert.deepEqual(facts(),[after])
+})
+
+test('a known expired fact does not roll back the completed dialogue or rewrite fact history', async t => {
+  const clock = t.mock.method(Date, 'now', () => 2000)
+  const warn = t.mock.method(console, 'warn', () => {})
+  const { db, flush, facts } = fixture(t, async () => null)
+  const history = () => listFacts(db, { includeExpired: true }).map(f => [f.f, f.valid_from, f.valid_until])
+  const conflicts = () => recentConflicts(db).map(f => [f.oldText, f.newText, f.created])
+
+  clock.mock.mockImplementation(() => 1000)
+  await flush(before, 'default', 'first reply')
+  clock.mock.mockImplementation(() => 2000)
+  await flush(after, 'default', 'second reply')
+  assert.deepEqual(history(), [[after, 2000, null], [before, 1000, 2000]])
+  assert.deepEqual(conflicts(), [[before, after, 2000]])
+
+  clock.mock.mockImplementation(() => 3000)
+  await flush(before, 'default', 'third reply')
+  assert.deepEqual(db.prepare('SELECT u,a FROM entries ORDER BY id').all().map(r => [r.u, r.a]),
+    [[before, 'first reply'], [after, 'second reply'], [before, 'third reply']])
+  const thirdId = db.prepare('SELECT MAX(id) AS id FROM entries').get().id
+  const evidence = db.prepare('SELECT source_kind,source FROM entry_evidence WHERE entry_id=? ORDER BY rowid').all(thirdId)
+  assert.deepEqual(evidence.map(r => [r.source_kind, r.source]), [['user', before], ['assistant', 'third reply']])
+  assert.deepEqual(facts(), [after])
+  assert.deepEqual(history(), [[after, 2000, null], [before, 1000, 2000]])
+  assert.deepEqual(conflicts(), [[before, after, 2000]])
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments),
+    [['[whale-memory] 对话已保存；旧事实候选未更新:', 1]])
+})
+
+test('an unrelated fact-insert failure still rejects and rolls back that turn', async t => {
+  const { db, flush, facts } = fixture(t, async () => null)
+  await flush(before, 'default', 'first reply')
+  db.exec(`CREATE TRIGGER fixture_unexpected_fact_error BEFORE INSERT ON facts WHEN new.f = '${after}'
+    BEGIN SELECT RAISE(ABORT, 'fixture unexpected fact write'); END`)
+  await assert.rejects(flush(after, 'default', 'second reply'), /fixture unexpected fact write/)
+  assert.deepEqual(facts(), [before])
+  assert.deepEqual(db.prepare('SELECT u FROM entries ORDER BY id').all().map(r => r.u), [before])
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entry_evidence').get().n, 2)
+  assert.equal(recentConflicts(db).length, 0)
+  await flush('ordinary future turn')
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n, 2)
+})
+
+test('a text collision with expired history in another space is not a same-space skip', async t => {
+  const other = '我叫深海小鲸丙'
+  const { db, flush, facts } = fixture(t, async () => null)
+  await flush(before)
+  await flush(after)
+  await flush(other, 'second-space')
+  await assert.rejects(flush(before, 'second-space'), /UNIQUE constraint failed: facts\.f/)
+  assert.deepEqual(facts('second-space'), [other])
+  assert.deepEqual(facts(), [after])
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n, 3)
 })
