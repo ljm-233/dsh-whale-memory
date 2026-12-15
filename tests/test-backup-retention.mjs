@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -73,6 +73,48 @@ try {
     assert.equal(retry.ok,true)
     assert.equal(nightly.hasCompleted('2099-02-03','default'),true)
   } finally {fullDb.close()}
+
+  const crossDayConfig = {backup:{dir:join(root,'cross-day backups'),keep:2}}
+  const crossDay = createBackup({ ...settings, db, config:crossDayConfig })
+  const crossDayDir = crossDay.backupDir()
+  mkdirSync(crossDayDir,{recursive:true})
+  const put = (name, contents, date) => {
+    const file = join(crossDayDir,name)
+    writeFileSync(file,contents)
+    const time = new Date(date + 'T12:00:00Z')
+    utimesSync(file,time,time)
+    return file
+  }
+  const goodBytes = readFileSync(daily.path)
+  const surplus = put('memory-2099-01-31.db',goodBytes,'2099-01-31')
+  const lastGood = put('memory-2099-02-01.db',goodBytes,'2099-02-01')
+  const corrupt = put('memory-2099-02-02.db','synthetic corrupt historical snapshot','2099-02-02')
+  const other = put('memory-unmanaged-copy.db',goodBytes,'2099-02-02')
+  const result = crossDay.backupNow()
+  assert.equal(result.ok,true)
+  assert.deepEqual(readFileSync(lastGood),goodBytes,'a corrupt older file must not consume a healthy retention slot')
+  const recovered = new DatabaseSync(lastGood,{readOnly:true})
+  try { assert.equal(recovered.prepare('SELECT COUNT(*) c FROM entries').get().c,2) }
+  finally { recovered.close() }
+  assert.equal(existsSync(surplus),false,'ordinary verified surplus is still pruned')
+  assert.equal(readFileSync(corrupt,'utf8'),'synthetic corrupt historical snapshot')
+  assert.deepEqual(readFileSync(other),goodBytes,'leave an unrecognized file alone')
+  assert.equal(existsSync(result.path),true)
+
+  const unknownConfig = {backup:{dir:join(root,'unknown historical backup'),keep:1}}
+  const withUnknown = createBackup({ ...settings, db, config:unknownConfig })
+  const unknownDir = withUnknown.backupDir()
+  mkdirSync(unknownDir,{recursive:true})
+  const previousGood = join(unknownDir,'memory-2099-02-01.db')
+  copyFileSync(daily.path,previousGood)
+  const unknownPath = join(unknownDir,'memory-2099-02-02.db')
+  const unknownDb = new DatabaseSync(unknownPath)
+  try { unknownDb.exec("CREATE TABLE different_schema (id INTEGER); INSERT INTO different_schema VALUES (1)") }
+  finally { unknownDb.close() }
+  const unknownBytes = readFileSync(unknownPath)
+  assert.equal(withUnknown.backupNow().ok,true,'an unknown older file does not prevent publishing')
+  assert.deepEqual(readFileSync(previousGood),goodBytes,'on uncertainty, skip pruning even if keep was exceeded')
+  assert.deepEqual(readFileSync(unknownPath),unknownBytes,'preserve unknown copy unchanged')
 
   const shared = join(root,'shared #% backups')
   mkdirSync(shared)
