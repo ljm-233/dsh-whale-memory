@@ -1,0 +1,144 @@
+name: "Whale #51 isolated Windows native Web verification"
+on:
+  push:
+    branches: ['pilot/whale-51-win-verify-stages-20261216']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    if: >-
+      github.repository == 'ljm-233/dsh-whale-memory' &&
+      github.event.created && !github.event.deleted && github.run_attempt == '1' &&
+      github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - if: runner.environment == 'github-hosted'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '${{ github.sha }}'
+          fetch-depth: 1
+          persist-credentials: false
+      - if: runner.environment == 'github-hosted'
+        name: Isolated Windows Install and Verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $check = 'scope'
+          try {
+            if (-not $IsWindows -or $PSVersionTable.PSVersion.Major -lt 7 -or
+                $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -cne 'true' -or
+                $env:GITHUB_REPOSITORY -cne 'ljm-233/dsh-whale-memory' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+                $env:GITHUB_EVENT_NAME -cne 'push' -or
+                $env:GITHUB_REF -cne 'refs/heads/pilot/whale-51-win-verify-stages-20261216') { throw 'preflight' }
+            $check = 'driver-path'
+            $dir = Get-Item -LiteralPath $env:GITHUB_WORKSPACE -Force
+            foreach ($part in @('.github', 'whale-51-pilot')) {
+              if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+              $dir = Get-Item -LiteralPath (Join-Path $dir.FullName $part) -Force
+            }
+            if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+            $check = 'driver-pin'
+            $files = @{}
+            foreach ($entry in (@{
+              'stage-exact-pilot.mjs' = 'bc37f399e483e6a50b5371d4a5053b832bb025e799cdc3c4a4f81b665e882e64'
+              'Expand-WhaleNodeZip.ps1' = '1ace7372617b8b985ed2922b813d5f710f73252e695913ffd115f09afbbcc835'
+              'Get-WhaleOfficialNode.ps1' = 'dc37c69fb5c7ceac456d956f51b2f4c4499800cb8dfb98bfc3b0d947c5f181ee'
+            }).GetEnumerator()) {
+              $f = Get-Item -LiteralPath (Join-Path $dir.FullName $entry.Key) -Force
+              if ($f -isnot [IO.FileInfo] -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                  $f.Length -lt 1 -or $f.Length -gt 65536 -or
+                  (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash -ine $entry.Value) { throw 'preflight' }
+              $files[$entry.Key] = $f.FullName
+            }
+            $check = 'official-node'
+            . ($files['Expand-WhaleNodeZip.ps1'])
+            . ($files['Get-WhaleOfficialNode.ps1'])
+            $stock = @(Get-WhaleOfficialNodeToolchain 3>$null 4>$null 5>$null 6>$null)
+            if ($stock.Count -ne 1) { throw 'preflight' }
+            $node = [string]$stock[0].NodeExe
+            $npm = [string]$stock[0].NpmCli
+            if (-not [IO.Path]::IsPathFullyQualified($node) -or -not [IO.Path]::IsPathFullyQualified($npm) -or
+                -not [string]::Equals($npm, [IO.Path]::Combine([IO.Path]::GetDirectoryName($node),'node_modules','npm','bin','npm-cli.js'),
+                    [StringComparison]::OrdinalIgnoreCase)) { throw 'preflight' }
+            Write-Output '{"stage":"official-node","status":"PASS"}'
+            $check = 'stager-start'
+            $info = [Diagnostics.ProcessStartInfo]::new()
+            $info.FileName = $node
+            $info.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            $info.Environment.Clear()
+            foreach ($name in @('PATH','SystemRoot','windir','ComSpec','PATHEXT','TMP','TEMP','RUNNER_TEMP','RUNNER_ENVIRONMENT',
+                              'GITHUB_ACTIONS','GITHUB_EVENT_NAME','GITHUB_RUN_ATTEMPT','GITHUB_REPOSITORY','GITHUB_REF',
+                              'GITHUB_WORKSPACE','GITHUB_SHA')) {
+              $value = [Environment]::GetEnvironmentVariable($name)
+              if ($value) { $info.Environment[$name] = $value }
+            }
+            $info.Environment['WHALE_51_NODE_EXE'] = $node
+            $info.ArgumentList.Add($files['stage-exact-pilot.mjs'])
+            $info.ArgumentList.Add('--run-pilot')
+            $child = [Diagnostics.Process]::Start($info)
+            try {
+              $limit = [TimeSpan]::FromMinutes(14)
+              $clock = [Diagnostics.Stopwatch]::StartNew()
+              $buffer = [char[]]::new(4097)
+              $out = $child.StandardOutput.ReadBlockAsync($buffer,0,$buffer.Length)
+              $err = $child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+              while (-not $child.WaitForExit(250)) {
+                if ($out.IsCompleted -and $out.GetAwaiter().GetResult() -eq $buffer.Length) {
+                  $check = 'public-proof'
+                  throw 'preflight'
+                }
+                if ($clock.Elapsed -ge $limit) { $check = 'stager-timeout'; throw 'preflight' }
+              }
+              $left = $limit - $clock.Elapsed
+              if ($left -le [TimeSpan]::Zero -or -not $out.Wait($left)) {
+                $check = 'stager-timeout'; throw 'preflight'
+              }
+              $chars = $out.GetAwaiter().GetResult()
+              if ($chars -eq $buffer.Length) { $check = 'public-proof'; throw 'preflight' }
+              $left = $limit - $clock.Elapsed
+              if ($left -le [TimeSpan]::Zero -or -not $err.Wait($left)) {
+                $check = 'stager-timeout'; throw 'preflight'
+              }
+              [void]$err.GetAwaiter().GetResult()
+              $raw = [string]::new($buffer,0,$chars)
+              $code = $child.ExitCode
+            } finally {
+              try { if (-not $child.HasExited) { $child.Kill($true) } } catch {}
+              $child.Dispose()
+            }
+            $check = 'public-proof'
+            if (-not $raw -or $raw.Length -gt 4096 -or $code -notin @(0,1)) { throw 'preflight' }
+            $rows = @($raw.TrimEnd([char]10,[char]13) -split '\r?\n')
+            if ($rows.Count -notin @(1,2)) { throw 'preflight' }
+            $markers = '"markers":\{"WEB_DIARY_IMMEDIATE_REVOCATION_OK":[0-9]{1,5},"WEB_DIARY_GENERATION_OK":[0-9]{1,5},"WEB_DIARY_REVOCATION_OK":[0-9]{1,5},"WEB_DIARY_BLANK_NO_OVERWRITE_OK":[0-9]{1,5}\}'
+            $install = '"install":\{"last":(?:null|"(?:launcher-entered|node-checked|npm-finished|chromium-finished|install-stamped)"),"stop":(?:null|"(?:runtime-scope|source-staging|preflight-denied|invalid-evidence|no-exit|process-exit|missing-evidence|spawn-error|missing-stream|stream-error|output-limit|timeout)")\}'
+            if ($rows[0] -cnotmatch ('^\{"phase":"Install","exit":(?:null|[0-9]{1,10}),' + $markers + ',' + $install + '\}$')) { throw 'preflight' }
+            $verifyProof = '"verify":\{"last":(?:null|"(?:launcher-entered|stamp-ok|runtime-files-ok|node-checked|portable-tests-ok|web-starting|web-entered|dependencies-ready|child-env-ok|host-version-ok|plugin-installed|host-loopback-ready|chromium-ready|diary-entered|web-finished)"),"stop":(?:null|"(?:preflight-denied|invalid-evidence|no-exit|process-exit|missing-evidence|spawn-error|missing-stream|stream-error|output-limit|timeout)")\}'
+            if ($rows.Count -eq 2 -and $rows[1] -cnotmatch ('^\{"phase":"Verify","exit":(?:null|[0-9]{1,10}),' + $markers + ',' + $verifyProof + '\}$')) { throw 'preflight' }
+            if ($code -eq 0) {
+              if ($rows.Count -ne 2) { throw 'preflight' }
+              $ready = ConvertFrom-Json -InputObject $rows[0]
+              $verify = ConvertFrom-Json -InputObject $rows[1]
+              if ($ready.exit -ne 0 -or $ready.install.last -cne 'install-stamped' -or $null -ne $ready.install.stop -or
+                  $verify.exit -ne 0 -or $verify.verify.last -cne 'web-finished' -or $null -ne $verify.verify.stop -or @($verify.markers.PSObject.Properties | Where-Object Value -ne 1).Count -ne 0) { throw 'preflight' }
+            }
+            foreach ($row in $rows) { Write-Output $row }
+            exit $code
+          } catch {
+            if ($check -ceq 'official-node' -and
+                $_.Exception.Message -cmatch '^node-(?:provision-(?:scope|destination|response|stream|archive-pin|extract)|zip-(?:archive|layout|stock-node|stock-npm|destination|extract|verify-extracted))$') {
+              $check = $_.Exception.Message
+            }
+            Write-Output ('{"stage":"' + $check + '","status":"FAIL"}')
+            exit 1
+          }

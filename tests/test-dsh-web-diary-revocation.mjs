@@ -10,19 +10,27 @@ import {promisify} from 'node:util'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {zstdDecompressSync} from 'node:zlib'
 import { createRequire } from 'node:module'
+import { diaryWebFixtureEnvironment } from './helpers/diary-web-fixture-env.mjs'
 
+const diagnose=process.env.WHALE_DIARY_VERIFY_PROOF==='fixed-v1'
+const verifyStage=stage=>{if(diagnose)console.log('WHALE51_VERIFY_STAGE: '+stage)}
+verifyStage('web-entered')
 assert.ok(process.env.WHALE_DSH_BIN)
 const chromium=createRequire(import.meta.url)('playwright').chromium
 const bin=resolve(process.env.WHALE_DSH_BIN)
+verifyStage('dependencies-ready')
 const repo=fileURLToPath(new URL('../',import.meta.url))
 const root=mkdtempSync(join(tmpdir(),'whale-web-recall-'))
 const home=join(root,'home'), cwd=join(home,'Documents','deepseek-harness','default-workspace'), dshHome=join(root,'dsh')
+const tempDir=join(root,'fixture-tmp')
 mkdirSync(cwd,{recursive:true})
+mkdirSync(tempDir,{recursive:true})
 const seen=[]
 const marker='SYNTHETIC_DIARY_ONLY_SUNSTONE'
 const cancelledMarker='CANCELLED_DIARY_FIXTURE'
 let pendingDiary
 let releaseDiary
+let blankNextDiary=false
 const mock=createServer(async(req,res)=>{
   if(req.url==='/health'){res.writeHead(200).end(); return}
   if(req.method!=='POST'||req.url?.split('?')[0]!=='/v1/messages'){res.writeHead(404).end();return}
@@ -38,6 +46,9 @@ const mock=createServer(async(req,res)=>{
     gate.started()
     await gate.finish
     output=cancelledMarker
+  }else if(diaryRequest&&blankNextDiary){
+    blankNextDiary=false
+    output=' \t\n  '
   }
   res.writeHead(200,{'Content-Type':'text/event-stream'})
   const send=(type,x)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...x})+'\n\n')
@@ -58,17 +69,22 @@ const stopHost=async()=>{
 try{
  await listen(mock)
  const relay='http://127.0.0.1:'+mock.address().port
- const env={HOME:home,PATH:process.env.PATH,LANG:'C.UTF-8',TERM:'dumb',TZ:'UTC',DSH_HOME:dshHome,
-  DSH_TELEMETRY_DISABLED:'1',DSH_TELEMETRY_MODE:'DISABLED',NO_PROXY:'127.0.0.1,localhost',
-  DEEPSEEK_BASE_URL:relay+'/v1',DEEPSEEK_API_KEY:'not-a-credential',EMBED_URL:relay}
- const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,timeout:35000,maxBuffer:2_000_000})
+ const env=diaryWebFixtureEnvironment({home,dshHome,tempDir,relay})
+ const run=args=>promisify(execFile)(process.execPath,args,{env,cwd,windowsHide:true,timeout:35000,maxBuffer:2_000_000})
+ const probeScript="const os=require('node:os'); console.log(JSON.stringify([os.homedir(),os.tmpdir()]))"
+ const [seenHome,seenTemp]=JSON.parse((await run(['-e',probeScript])).stdout)
+ assert.equal(resolve(seenHome),resolve(home),'fixture child must resolve the isolated OS home')
+ assert.equal(resolve(seenTemp),resolve(tempDir),'fixture child must resolve the isolated OS temp')
+ verifyStage('child-env-ok')
  const version=(await run([bin,'--version'])).stdout.trim()
  const expected=process.env.WHALE_EXPECTED_DSH_VERSION ?? '0.3.0-rc.1'
  assert.ok(['0.3.0-rc.1','0.3.0-rc.2'].includes(expected), 'expected supported Web host version')
  assert.equal(version,expected)
+ verifyStage('host-version-ok')
  const profile=join(dshHome,'profiles','web')
  await run([bin,'--profile','web','--dump-config'])
  await run([join(repo,'scripts','install-local.mjs'),'--profile',profile])
+ verifyStage('plugin-installed')
  const config={memoryCardEnabled:true,memoryCardAudience:'approved',moodEnabled:false,moodChatLine:false,privateContextSessionIds:[],memoryPath:join(root,'独立 自定义库'),
   archive:{enabled:false,notify:false},night:{enabled:false},diary:{enabled:true,bindCustomStore:true,hour:23},backup:{enabled:false}}
  const patch=extra=>writeFileSync(join(profile,'cordis.patch.yml'),
@@ -77,16 +93,18 @@ try{
  const probe=createServer();await listen(probe);const port=probe.address().port;await new Promise(ok=>probe.close(ok))
  let selectedWorkspaceLabel
  const startHost=async(first=false)=>{
-  child=spawn(process.execPath,[bin,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd,stdio:['ignore','pipe','ignore']})
+  child=spawn(process.execPath,[bin,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd,windowsHide:true,stdio:['ignore','pipe','ignore']})
   shutdown=new Promise(ok=>{child.once('close',ok);child.once('error',ok)})
   let stdout=''
   child.stdout.setEncoding('utf8').on('data',x=>{stdout=(stdout+x).slice(-32000)})
   const url=await until(()=>stdout.match(/dsh web: (https?:\/\/\S+)/)?.[1])
   const origin='http://127.0.0.1:'+port
   assert.equal(new URL(url).origin,origin)
-  browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
-  page=await browser.newPage({viewport:{width:1200,height:920}})
-  await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
+  if(first)verifyStage('host-loopback-ready')
+  const args=process.platform==='linux'?['--no-sandbox','--disable-dev-shm-usage']:[]
+  browser=await chromium.launch({executablePath:process.env.WHALE_CHROMIUM,headless:true,args,env})
+  page=await browser.newPage({viewport:{width:1200,height:920},serviceWorkers:'block'})
+  await page.context().route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
   await page.goto(url,{waitUntil:'domcontentloaded'})
   const continueButton=page.locator('button:not([disabled])').filter({hasText:/^Continue$/}).first()
   await continueButton.waitFor({state:'visible',timeout:5000}).catch(()=>undefined)
@@ -117,6 +135,7 @@ try{
    return r.ok?(await r.json().catch(()=>null)):null
  })
  await until(async()=>Boolean((await status())?.context))
+ verifyStage('chromium-ready')
  const editor=page.locator('[contenteditable=true],textarea').filter({visible:true}).last()
  await editor.fill('WEB_RECALL_SETUP',{timeout:8000})
  await editor.press('Enter')
@@ -133,6 +152,7 @@ try{
    }
  }
  const {sid}=await until(locator)
+ verifyStage('diary-entered')
 
  const day=new Date().toISOString().slice(0,10)
  const statusReady=async n=>until(async()=>{
@@ -169,6 +189,14 @@ try{
  })
  const visible=await readDiary()
  assert.ok(visible.items?.some(item=>item.text===marker),'owner positive control: a real diary was written and can be viewed')
+ // #76: exercise an actually attempted but blank force-write before changing authorization.
+ const beforeBlank=seen.length
+ blankNextDiary=true
+ assert.deepEqual(await diaryCall(),{written:false,day,reason:'model-empty-or-unavailable'})
+ assert.equal(blankNextDiary,false,'the mock provider must have consumed the blank reply')
+ assert.equal(seen.length,beforeBlank+1,'exactly one provider request for the attempted write')
+ assert.deepEqual(await readDiary(),visible,'a blank reply must leave the owner history unchanged')
+ console.log('WEB_DIARY_BLANK_NO_OVERWRITE_OK: one blank reply did not change the owner history')
  const approved=await say('ORDINARY_APPROVED_WEB_ROUND')
  assert.ok(!JSON.stringify(approved).includes(marker),'approved chat must not project diary text')
  patch({privateContextSessionIds:[]})
@@ -242,5 +270,5 @@ try{
  await browser?.close()
  await stopHost()
  mock.closeAllConnections(); await new Promise(ok=>mock.close(ok))
- rmSync(root,{recursive:true,force:true})
+ rmSync(root,{recursive:true,force:true,maxRetries:8,retryDelay:100})
 }
