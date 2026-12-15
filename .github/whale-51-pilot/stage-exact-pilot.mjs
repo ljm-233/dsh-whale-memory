@@ -14,12 +14,12 @@ const extras = new Map([
   [sidecarDir + 'stage-exact-pilot.mjs', null],
   [sidecarDir + 'Expand-WhaleNodeZip.ps1', null], // pinned by outer workflow before any Node process
   [sidecarDir + 'Get-WhaleOfficialNode.ps1', null], // pinned by outer workflow before any Node process
-  [sidecarDir + adapterName, '5526778379729bc8bc360b3fa4f57227288d06ab1a96c58a1bbb5b6b2d49b9a5'],
-  [sidecarDir + gateName, 'c2f6a92002cbaf2545229ffe0d9415f3a6d3a42939226712e78dbe6170c7645f'],
+  [sidecarDir + adapterName, '8a300798591d5f63ccb2438b394ff2494902cde262eea3318fc0167bf18b1fb5'],
+  [sidecarDir + gateName, '6c759bb188f0d27300065b0a458a16694339c4f9db237486f6f1851de6d4830e'],
 ])
 // Digest of [relative path, Git mode, blob OID] for all 267 files in reviewed
-// source tree 1cb4db0…, sorted by exact path. Pilot wrapper files above are excluded.
-const catalogPin = '64d5c4797b7325994a2f64edbc53ec40fe7e0ccd32422b932636c84dc8e0006e'
+// source tree df13451…, sorted by exact path. Pilot wrapper files above are excluded.
+const catalogPin = '0cece50f23b060cef66ea09bf2a7b68dd999253267adb20e051064803d9387a6'
 const maxBlobBytes = 512 * 1024
 const maxBatchBytes = 8 * 1024 * 1024
 const digest = (algo, bytes) => createHash(algo).update(bytes).digest('hex')

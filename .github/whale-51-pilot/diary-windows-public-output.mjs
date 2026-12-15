@@ -20,7 +20,8 @@ export const installStages = Object.freeze(['launcher-entered', 'node-checked', 
   'chromium-finished', 'install-stamped'])
 export const verifyStages = Object.freeze(['launcher-entered','stamp-ok','runtime-files-ok','node-checked',
   'portable-tests-ok','web-starting','web-entered','dependencies-ready','child-env-ok','host-version-ok',
-  'plugin-installed','host-loopback-ready','chromium-ready','diary-entered','web-finished'])
+  'plugin-installed','host-loopback-ready','browser-launched','page-loaded','workspace-flow-done',
+  'chromium-ready','diary-entered','web-finished'])
 const empty = phase => ({ phase, exit: null, markers: Object.fromEntries(names.map(name => [name, 0])),
   [phase === 'Install' ? 'install' : 'verify']: { last: null, stop: 'preflight-denied' },
 })

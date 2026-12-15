@@ -4,8 +4,8 @@ import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, r
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 
 export const publicFixturePin = Object.freeze({
-  shape: '352f187fd59d54741271d0b411f50b35facfe8c59ed7de669c46fab2b871f55e',
-  tree: '1cb4db0387a4cc3c4308d0c62054b8d7af19d51d',
+  shape: '598501d004789d7ad742a4f1b81a4091a34118a59115d507f38004179783d70f',
+  tree: 'df13451392d235c2374236961c3eb96ea695bb15',
   executable: Object.freeze(['scripts/run-embed.ps1', 'scripts/verify.sh']),
 })
 

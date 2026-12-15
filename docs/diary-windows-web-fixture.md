@@ -21,7 +21,7 @@ The fixture asserts the child resolves a temporary OS home and temporary directo
 
 ### Acceptable shared proof
 
-The matching pinned adapter must report **Install exit 0, ordered Install checkpoints through `install-stamped`, Verify exit 0**, and all four fixed markers exactly once in Verify stdout. On failure it publishes only the last confirmed phase checkpoint and a fixed stop class, not child output. Verify separates the runtime stamp and files, Node version, portable tests, and the final Web child through dependency load, isolated environment, host, Chromium and diary assertions. Its success requires the Web child to finish, not just all marker strings.
+The matching pinned adapter must report **Install exit 0, ordered Install checkpoints through `install-stamped`, Verify exit 0**, and all four fixed markers exactly once in Verify stdout. On failure it publishes only the last confirmed phase checkpoint and a fixed stop class, not child output. Verify separates the runtime stamp and files, Node version, portable tests, and the final Web child through dependency load, isolated environment, host, Chromium and diary assertions. Its success requires the Web child to finish, not just all marker strings. The RC.2 test pins the workspace controller’s Documents directory inside the disposable Home and checks both persisted session workspaces. The chooser distinguishes a selected default workspace, an existing menu entry and the first-use directory dialog. Only that last path adopts the same known fixture directory; a restart does not create a new workspace.
 
 - `WEB_DIARY_IMMEDIATE_REVOCATION_OK`
 - `WEB_DIARY_GENERATION_OK`

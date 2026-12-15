@@ -118,7 +118,8 @@ function Invoke-FixtureNode([string[]]$CommandArgs, [string]$WorkingDirectory, [
     if ($Phase -eq 'Verify' -and $ForwardWeb) {
       $allow = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
       foreach ($stage in @('web-entered','dependencies-ready','child-env-ok','host-version-ok',
-          'plugin-installed','host-loopback-ready','chromium-ready','diary-entered')) {
+          'plugin-installed','host-loopback-ready','browser-launched','page-loaded',
+          'workspace-flow-done','chromium-ready','diary-entered')) {
         [void]$allow.Add('WHALE51_VERIFY_STAGE: ' + $stage)
       }
       foreach ($line in @(

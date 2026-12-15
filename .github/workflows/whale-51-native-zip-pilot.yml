@@ -8,8 +8,8 @@ jobs:
   isolated:
     if: >-
       github.repository == 'ljm-233/dsh-whale-memory' &&
-      github.event.created && !github.event.deleted && github.run_attempt == '1' &&
-      github.event.before == '0000000000000000000000000000000000000000'
+      !github.event.created && !github.event.deleted && github.run_attempt == '1' &&
+      github.event.before == 'f916e3628ed6a7a110cd73e03938cdd9e419e09f'
     runs-on: windows-2025
     timeout-minutes: 18
     env:
@@ -46,7 +46,7 @@ jobs:
             $check = 'driver-pin'
             $files = @{}
             foreach ($entry in (@{
-              'stage-exact-pilot.mjs' = 'bc37f399e483e6a50b5371d4a5053b832bb025e799cdc3c4a4f81b665e882e64'
+              'stage-exact-pilot.mjs' = 'c5718b7061957199bb772ed3a883dae46113eccf1f528eb96978228f3a361665'
               'Expand-WhaleNodeZip.ps1' = '1ace7372617b8b985ed2922b813d5f710f73252e695913ffd115f09afbbcc835'
               'Get-WhaleOfficialNode.ps1' = 'dc37c69fb5c7ceac456d956f51b2f4c4499800cb8dfb98bfc3b0d947c5f181ee'
             }).GetEnumerator()) {
@@ -123,7 +123,7 @@ jobs:
             $markers = '"markers":\{"WEB_DIARY_IMMEDIATE_REVOCATION_OK":[0-9]{1,5},"WEB_DIARY_GENERATION_OK":[0-9]{1,5},"WEB_DIARY_REVOCATION_OK":[0-9]{1,5},"WEB_DIARY_BLANK_NO_OVERWRITE_OK":[0-9]{1,5}\}'
             $install = '"install":\{"last":(?:null|"(?:launcher-entered|node-checked|npm-finished|chromium-finished|install-stamped)"),"stop":(?:null|"(?:runtime-scope|source-staging|preflight-denied|invalid-evidence|no-exit|process-exit|missing-evidence|spawn-error|missing-stream|stream-error|output-limit|timeout)")\}'
             if ($rows[0] -cnotmatch ('^\{"phase":"Install","exit":(?:null|[0-9]{1,10}),' + $markers + ',' + $install + '\}$')) { throw 'preflight' }
-            $verifyProof = '"verify":\{"last":(?:null|"(?:launcher-entered|stamp-ok|runtime-files-ok|node-checked|portable-tests-ok|web-starting|web-entered|dependencies-ready|child-env-ok|host-version-ok|plugin-installed|host-loopback-ready|chromium-ready|diary-entered|web-finished)"),"stop":(?:null|"(?:preflight-denied|invalid-evidence|no-exit|process-exit|missing-evidence|spawn-error|missing-stream|stream-error|output-limit|timeout)")\}'
+            $verifyProof = '"verify":\{"last":(?:null|"(?:launcher-entered|stamp-ok|runtime-files-ok|node-checked|portable-tests-ok|web-starting|web-entered|dependencies-ready|child-env-ok|host-version-ok|plugin-installed|host-loopback-ready|browser-launched|page-loaded|workspace-flow-done|chromium-ready|diary-entered|web-finished)"),"stop":(?:null|"(?:preflight-denied|invalid-evidence|no-exit|process-exit|missing-evidence|spawn-error|missing-stream|stream-error|output-limit|timeout)")\}'
             if ($rows.Count -eq 2 -and $rows[1] -cnotmatch ('^\{"phase":"Verify","exit":(?:null|[0-9]{1,10}),' + $markers + ',' + $verifyProof + '\}$')) { throw 'preflight' }
             if ($code -eq 0) {
               if ($rows.Count -ne 2) { throw 'preflight' }
