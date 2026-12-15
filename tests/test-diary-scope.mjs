@@ -11,7 +11,7 @@ import { createConfigView } from '../lib/config-view.mjs'
 import { openMemory } from '../lib/core/schema.mjs'
 import { createDiary } from '../lib/diary.mjs'
 import { createHeartbeat } from '../lib/domain/heartbeat.mjs'
-import { clamp } from '../lib/shared.mjs'
+import { clamp } from '../lib/format.mjs'
 
 
 // Windows does not allow removing a directory that still contains open SQLite handles.
