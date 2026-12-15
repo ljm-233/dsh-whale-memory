@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { scoreCase, scoreRuns } from './score-long-session.mjs'
+import './test-ordered-long-session.mjs'
 
 const base = {
   arm: 'candidate-off', case: 'resume', cache: 'cold', status: 'completed',
