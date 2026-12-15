@@ -1,0 +1,37 @@
+name: PR 86 native Windows encoding pilot
+on:
+  push:
+    branches: [pilot/whale-86-win-native-20261216]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-86-win-native-20261216' && github.event_name == 'push' && github.event.created && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify native Windows encoding with inert fixtures
+        shell: powershell -NoLogo -NoProfile -NonInteractive -File "{0}"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $LASTEXITCODE -ne 0) { throw 'Checkout pin mismatch' }
+          if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'NOT_RUN: Windows PowerShell 5.1 missing' }
+          $driver = Join-Path $env:GITHUB_WORKSPACE 'tests/test-embed-startup-unicode-windows.ps1'
+          $candidate = Join-Path $env:GITHUB_WORKSPACE 'scripts/install-embed-startup.ps1'
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash.ToLowerInvariant() -cne '88173db014dcd8e45e01a2d0cf584bba4645a6499e0ca246f68f62a7b0ed34bd') { throw 'Fixture pin mismatch' }
+          if ((git hash-object --no-filters -- $candidate) -cne '5077749998e85766cfc55a1ab988e5f75a570650' -or $LASTEXITCODE -ne 0) { throw 'Candidate code pin mismatch' }
+          $markers = @(& $driver -IsolatedGitHubRunner)
+          $expected = @('PS51_RENDER_BYTES_OK', 'WSH_ASCII_CONTROL_OK', 'WSH_UTF16_SOURCE_OK', 'WINDOWS_UNICODE_LAUNCHER_FIXTURE_OK')
+          if ($markers.Count -ne $expected.Count) { throw 'Incomplete fixture evidence' }
+          for ($i = 0; $i -lt $expected.Count; $i++) {
+            if ($markers[$i] -cne $expected[$i]) { throw 'Unexpected fixture evidence' }
+          }
+          $markers

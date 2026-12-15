@@ -38,6 +38,6 @@ Set sh = CreateObject("WScript.Shell")
 sh.Run "powershell.exe -NoProfile -WindowStyle Hidden -Command ""$($cmd -replace '"', '""')""", 0, False
 "@
 
-Set-Content -Path $vbs -Value $vbsBody -Encoding ASCII
+Set-Content -Path $vbs -Value $vbsBody -Encoding Unicode
 Write-Host "已写入启动项：$vbs"
 Write-Host "下次登录会自动起。现在想立刻起，直接双击这个 .vbs 就行。"
