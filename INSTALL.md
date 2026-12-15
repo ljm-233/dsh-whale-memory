@@ -5,7 +5,7 @@
 ## 1. 确认目标
 
 - 在 DSH 里先建好目标 profile 并启动成功一次。下面的 `web` 是示例，换成你实际使用的名字。
-- 在启动 DSH 的同一个终端运行 `node -e "require('node:sqlite'); console.log(process.version)"`。不能加载就先检查 DSH 实际用的 Node；Node 24 及以上通常不需要额外开关，还要满足宿主自己的版本要求。
+- 插件要求 Node 22.19.0 起的 22.x，或 Node 24 及以上（不含 Node 23.x）；同时满足 DSH 宿主自己的版本要求。在启动 DSH 的同一个终端运行 `node -e "require('node:sqlite'); console.log(process.version)"`。不能加载就先检查 DSH 实际用的 Node；Node 24 及以上通常不需要额外开关。CI 在 Linux 上额外验证 Node 22.19.0 的便携测试，三系统便携测试和 Linux DSH Web 测试使用 Node 24；Windows 便携测试不等于原生 Windows DSH Web 验收。
 - 已在用的鱼：停止写入，备份实际 SQLite、profile 配置和原安装。使用一致的 SQLite 快照；不要只复制仍在写入的 WAL 主文件。自定义路径、软链接或两条鱼可能指到同一个文件时，先核对实际指向。
 
 ## 2. 安装记忆本体
@@ -40,7 +40,7 @@ PowerShell 同样可用，路径参数替换为你的实际 profile 目录。默
 ## 4. 可选功能
 
 - **向量服务**用来改善按语义查找。没有它，插件仍可使用非向量功能。Windows 可查看仓库中的 `scripts/setup-embed.ps1`（需要 Python 和 uv）；自建服务可通过 `EMBED_URL` 指定。默认服务地址为本机 `http://127.0.0.1:8377/health`。
-- **群语料**与**主动消息**各有自己的配置和数据，见 [群语料](corpus/README.md)、[主动消息](proactive/README.md)。先确认群成员同意采集，再开群语料；主动消息先明确投递目标，不要随主插件顺手开启。
+- **群语料**与**主动消息**各有自己的配置和数据，见 [群语料](https://github.com/ljm-233/dsh-whale-memory/blob/main/corpus/README.md)、[主动消息](https://github.com/ljm-233/dsh-whale-memory/blob/main/proactive/README.md)。先确认群成员同意采集，再开群语料；主动消息先明确投递目标，不要随主插件顺手开启。
 - **QQ 独立气泡**需要对应连接器补丁。按 [QQ 分条与 Web 气泡](docs/qq-reply-bubbles.md) 检查，别让两个连接器同时使用同一个 AppID。
 
 ## 5. 回退与排查
@@ -63,5 +63,5 @@ PowerShell 同样可用，路径参数替换为你的实际 profile 目录。默
 DSH 集成测试单列为未运行。只设置 `WHALE_DSH_BIN` 还不够：两个 Web 测试也需要
 测试环境装好 Playwright 和 Chromium。在独立测试目录准备它们；若依赖装在源码检出之外，
 把该测试目录的 `node_modules` 加入 `NODE_PATH`，再运行脚本。版本和安装步骤以
-[CI 的 Web 验收任务](.github/workflows/portable.yml)为准；不需要修改米鱼现役 profile。
+[CI 的 Web 验收任务](https://github.com/ljm-233/dsh-whale-memory/blob/main/.github/workflows/portable.yml) 为准；不需要修改米鱼现役 profile。
 退出码：0 全部通过，1 有失败，2 尚有未验证的项目。

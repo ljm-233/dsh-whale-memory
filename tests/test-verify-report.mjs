@@ -123,10 +123,13 @@ test('verify.sh starts the package check with npm and does not mask a missing pa
       writeFileSync(join(root, 'lib', 'index.mjs'), 'export {}\n')
       writeFileSync(join(root, 'package.json'), JSON.stringify({
         name: 'synthetic-whale-verify', version: '1.0.0',
-        files: ['docs/settings-page.md', 'docs/settings-page/desktop.png', 'docs/settings-page/mobile.png'],
+        files: ['INSTALL.md', 'docs/settings-page.md', 'docs/settings-page/desktop.png', 'docs/settings-page/mobile.png'],
         scripts: { 'test:package': 'node --test tests/test-package-settings-guide.mjs' },
       }))
       writeFileSync(join(root, 'README.md'), '[设置](docs/settings-page.md)\n')
+      writeFileSync(join(root, 'INSTALL.md'),
+        '[群语料](https://github.com/ljm-233/dsh-whale-memory/blob/main/corpus/README.md)\n' +
+        '[主动消息](https://github.com/ljm-233/dsh-whale-memory/blob/main/proactive/README.md)\n')
       writeFileSync(join(root, 'docs/settings-page.md'), '![桌面](settings-page/desktop.png)\n![手机](settings-page/mobile.png)\n')
       for (const filename of ['desktop.png', 'mobile.png']) writeFileSync(join(root, 'docs/settings-page', filename), 'synthetic')
       await withServer((req, res) => reply(res, 200, success[req.url.split('/').at(-1)]), async port => {
