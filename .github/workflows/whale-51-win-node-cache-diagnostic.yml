@@ -1,0 +1,107 @@
+name: "Whale #51 Windows Node cache diagnostic"
+on:
+  push:
+    branches: ['pilot/whale-51-win-node-enum-20261216']
+permissions: {}
+jobs:
+  cache-evidence:
+    if: >-
+      github.repository == 'ljm-233/dsh-whale-memory' &&
+      github.event.created && !github.event.deleted && github.run_attempt == '1' &&
+      github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - if: runner.environment == 'github-hosted'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          architecture: 'x64'
+          package-manager-cache: false
+      - name: Check Windows cache structure and Node bytes without starting the candidate
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          # Standalone and inert when loaded. Use only inside an independently authorized
+          # hosted Windows preflight, passing the runner-owned RUNNER_TOOL_CACHE.
+          # Never execute the candidate. Return just one fixed phase code and status.
+          function Test-WhaleNodeCache {
+              param([AllowEmptyString()] [string]$CacheRoot)
+
+              $ErrorActionPreference = 'Stop'
+              # Node's official v24.24.0 manifest, win-x64/node.exe (not the 7z archive).
+              $Expected = '48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e'
+              $status = 'FAIL'
+              $stage = 'node-cache-syntax'
+              try {
+                  if ($CacheRoot -notmatch '^[A-Za-z]:[\\/]') { throw 'preflight' }
+
+                  $stage = 'node-cache-canonical'
+                  $slashes = $CacheRoot.Replace([char]47, [char]92)
+                  $parts = $slashes.Substring(3).TrimEnd([char]92).Split([char]92)
+                  foreach ($part in $parts) {
+                      if (-not $part -or $part.EndsWith('.') -or $part.EndsWith(' ') -or
+                          $part -match '[\x00-\x1f:*?"<>|]' -or
+                          $part -match '^(con|prn|aux|nul|com[1-9\u00B9\u00B2\u00B3]|lpt[1-9\u00B9\u00B2\u00B3])(?:\.|$)') { throw 'preflight' }
+                  }
+                  $cache = $slashes.TrimEnd([char]92)
+                  $checked = [IO.Path]::GetFullPath($cache)
+                  if (-not [string]::Equals($cache, $checked, [StringComparison]::OrdinalIgnoreCase)) { throw 'preflight' }
+
+                  $stage = 'node-cache-ancestor'
+                  $here = [IO.Path]::GetPathRoot($checked)
+                  $item = Get-Item -LiteralPath $here -Force -ErrorAction Stop
+                  if ($item -isnot [IO.DirectoryInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+                  foreach ($part in $parts) {
+                      $here = [IO.Path]::Combine($here, $part)
+                      $item = Get-Item -LiteralPath $here -Force -ErrorAction Stop
+                      if ($item -isnot [IO.DirectoryInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+                  }
+
+                  $stage = 'node-install-layout'
+                  foreach ($part in @('node', '24.24.0', 'x64')) {
+                      $here = [IO.Path]::Combine($here, $part)
+                      $item = Get-Item -LiteralPath $here -Force -ErrorAction Stop
+                      if ($item -isnot [IO.DirectoryInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+                  }
+
+                  $stage = 'node-install-marker'
+                  # Toolkit caches the completion sentinel beside (not within) x64.
+                  $marker = Get-Item -LiteralPath ($here + '.complete') -Force -ErrorAction Stop
+                  if ($marker -isnot [IO.FileInfo] -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                      $marker.Length -ne 0) { throw 'preflight' }
+
+                  $stage = 'node-install-file'
+                  $exe = Get-Item -LiteralPath ([IO.Path]::Combine($here, 'node.exe')) -Force -ErrorAction Stop
+                  if ($exe -isnot [IO.FileInfo] -or ($exe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                      $exe.Length -lt 1 -or $exe.Length -gt 128MB) { throw 'preflight' }
+
+                  $stage = 'node-install-hash'
+                  if ((Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256 -ErrorAction Stop).Hash -ine $Expected) { throw 'preflight' }
+
+                  $stage = 'node-install-pinned'
+                  $status = 'PASS'
+              } catch {
+                  # Deliberately discard the exception, path, observed hash and metadata.
+              }
+              [pscustomobject]@{stage = $stage; status = $status}
+          }
+
+          $ErrorActionPreference = 'Stop'
+          $stage = '{"stage":"node-diagnostic","status":"FAIL"}'
+          try {
+              if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or -not $IsWindows -or $PSVersionTable.PSVersion.Major -lt 7) { throw 'preflight' }
+              $result = @(Test-WhaleNodeCache -CacheRoot $env:RUNNER_TOOL_CACHE)
+              if ($result.Count -ne 1) { throw 'preflight' }
+              $valid = @('node-cache-syntax', 'node-cache-canonical', 'node-cache-ancestor',
+                  'node-install-layout', 'node-install-marker', 'node-install-file', 'node-install-hash',
+                  'node-install-pinned')
+              if ($result[0].stage -cnotin $valid -or $result[0].status -cnotin @('PASS','FAIL') -or
+                  (($result[0].status -ceq 'PASS') -ne ($result[0].stage -ceq 'node-install-pinned'))) { throw 'preflight' }
+              $stage = '{"stage":"' + $result[0].stage + '","status":"' + $result[0].status + '"}'
+              Write-Output $stage
+              if ($result[0].status -ceq 'PASS') { exit 0 }
+          } catch {
+              Write-Output $stage
+          }
+          exit 1
