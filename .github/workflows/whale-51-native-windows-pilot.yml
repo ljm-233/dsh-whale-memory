@@ -1,0 +1,60 @@
+name: "Whale #51 isolated native Windows pilot"
+
+on:
+  push:
+    branches:
+      - 'pilot/whale-51-win-native-20261216'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-diary:
+    name: Optional RC.2 native Windows diary proof
+    if: >-
+      github.repository == 'ljm-233/dsh-whale-memory' &&
+      github.event.created && !github.event.deleted && github.run_attempt == '1' &&
+      github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      # The bootstrap is directly executed; it must match its reviewed bytes.
+      # The actual fixture is staged from raw Git objects, not the checkout.
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: '${{ github.sha }}'
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Prove isolated diary fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reject = '{"phase":"Install","exit":null,"markers":{"WEB_DIARY_IMMEDIATE_REVOCATION_OK":0,"WEB_DIARY_GENERATION_OK":0,"WEB_DIARY_REVOCATION_OK":0,"WEB_DIARY_BLANK_NO_OVERWRITE_OK":0}}'
+          try {
+            if (-not $IsWindows -or $PSVersionTable.PSVersion.Major -lt 7) { throw 'preflight' }
+            $base = Get-Item -LiteralPath $env:GITHUB_WORKSPACE -ErrorAction Stop
+            $github = Get-Item -LiteralPath (Join-Path $base.FullName '.github') -ErrorAction Stop
+            $side = Get-Item -LiteralPath (Join-Path $github.FullName 'whale-51-pilot') -ErrorAction Stop
+            foreach ($dir in @($base,$github,$side)) {
+              if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'preflight' }
+            }
+            $stage = Get-Item -LiteralPath (Join-Path $side.FullName 'stage-exact-pilot.mjs') -ErrorAction Stop
+            if ($stage.PSIsContainer -or ($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $stage.Length -gt 32768 -or (Get-FileHash -LiteralPath $stage.FullName -Algorithm SHA256).Hash -ine
+                '0f16bd9ee3e08cc3aba876710a66216524b9130bd128bb15783c5ed5188a4c30') { throw 'preflight' }
+            $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+            if ((& $node --version 2>$null) -cne 'v24.24.0' -or $LASTEXITCODE -ne 0) { throw 'preflight' }
+          } catch {
+            Write-Output $reject
+            exit 1
+          }
+          & $node $stage.FullName '--run-pilot' 2>$null
+          exit $LASTEXITCODE
