@@ -198,6 +198,23 @@ test('opted-in archive pointer keeps only its exact terminal footer, preserving 
   }
 })
 
+test('keeps every byte when LF and CRLF share a document with a terminal archive pointer', () => {
+  const preamble = '# 合成🫧账本\r\n'
+  const old = '## 2026-11-30 合成旧事项\n这条写到 2026-12-01 凌晨\r\n'
+  const current = '## 2026-12-01 合成当月事项\r\n当天正文\n'
+  const pointer = POINTER_MARKER + '\r\n更早的合成记录见 [样例](synthetic.md) 🫧'
+  const input = Buffer.from(preamble + old + current + pointer)
+  const before = Buffer.from(input)
+  const result = verify(input, pointerOptions, [
+    ['keep', preamble], ['2026-11', old], ['keep', current + pointer],
+  ])
+  assert.deepEqual(input, before)
+  assert.deepEqual(result.undatedRanges, [
+    { start: 0, end: Buffer.byteLength(preamble), kind: 'preamble' },
+    { start: Buffer.byteLength(preamble + old + current), end: input.length, kind: 'archive-pointer' },
+  ])
+})
+
 test('archive pointer remains visible when adjacent keep ranges coalesce', () => {
   const current = '## 2026-12-01 合成🫧\r\n'
   const pointer = POINTER_MARKER + '\r\n合成归档入口'
