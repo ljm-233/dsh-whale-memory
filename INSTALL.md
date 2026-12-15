@@ -40,7 +40,7 @@ PowerShell 同样可用，路径参数替换为你的实际 profile 目录。默
 ## 4. 可选功能
 
 - **向量服务**用来改善按语义查找。没有它，插件仍可使用非向量功能。Windows 可查看仓库中的 `scripts/setup-embed.ps1`（需要 Python 和 uv）；自建服务可通过 `EMBED_URL` 指定。默认服务地址为本机 `http://127.0.0.1:8377/health`。
-- **群语料**与**主动消息**各有自己的配置和数据，见 [群语料](corpus/README.md)、[主动消息](proactive/README.md)。先确认群成员同意采集，再开群语料；主动消息先明确投递目标，不要随主插件顺手开启。
+- **群语料**与**主动消息**各有自己的配置和数据，见 [群语料](https://github.com/ljm-233/dsh-whale-memory/blob/main/corpus/README.md)、[主动消息](https://github.com/ljm-233/dsh-whale-memory/blob/main/proactive/README.md)。先确认群成员同意采集，再开群语料；主动消息先明确投递目标，不要随主插件顺手开启。
 - **QQ 独立气泡**需要对应连接器补丁。按 [QQ 分条与 Web 气泡](docs/qq-reply-bubbles.md) 检查，别让两个连接器同时使用同一个 AppID。
 
 ## 5. 回退与排查
