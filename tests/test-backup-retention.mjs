@@ -75,7 +75,7 @@ try {
   } finally {fullDb.close()}
 
   const crossDayConfig = {backup:{dir:join(root,'cross-day backups'),keep:2}}
-  const crossDay = createBackup({ ...settings, db, config:crossDayConfig })
+  const crossDay = createBackup({ ...settings, db, config:crossDayConfig, monotonicNow:()=>0 })
   const crossDayDir = crossDay.backupDir()
   mkdirSync(crossDayDir,{recursive:true})
   const put = (name, contents, date) => {
@@ -102,7 +102,7 @@ try {
   assert.equal(existsSync(result.path),true)
 
   const unknownConfig = {backup:{dir:join(root,'unknown historical backup'),keep:1}}
-  const withUnknown = createBackup({ ...settings, db, config:unknownConfig })
+  const withUnknown = createBackup({ ...settings, db, config:unknownConfig, monotonicNow:()=>0 })
   const unknownDir = withUnknown.backupDir()
   mkdirSync(unknownDir,{recursive:true})
   const previousGood = join(unknownDir,'memory-2099-02-01.db')
@@ -112,9 +112,76 @@ try {
   try { unknownDb.exec("CREATE TABLE different_schema (id INTEGER); INSERT INTO different_schema VALUES (1)") }
   finally { unknownDb.close() }
   const unknownBytes = readFileSync(unknownPath)
-  assert.equal(withUnknown.backupNow().ok,true,'an unknown older file does not prevent publishing')
+  const uncertain = withUnknown.backupNow()
+  assert.equal(uncertain.ok,true,'an unknown older file does not prevent publishing')
+  assert.equal(uncertain.retentionDeferred,'unverified-history')
   assert.deepEqual(readFileSync(previousGood),goodBytes,'on uncertainty, skip pruning even if keep was exceeded')
   assert.deepEqual(readFileSync(unknownPath),unknownBytes,'preserve unknown copy unchanged')
+
+  // Cold start and a deterministic clock: one verification fits the budget
+  // before the next check is deferred. Keep all history on that first run.
+  let tick = 0, clockStep = 100, budgetDay = '2099-02-03'
+  const budgetConfig = {backup:{dir:join(root,'verification budget'),keep:2}}
+  const timed = createBackup({ ...settings, db, config:budgetConfig,
+    dayKeyOf:()=>budgetDay,monotonicNow:()=>{ const now=tick; tick+=clockStep; return now },
+  })
+  const timedDir = timed.backupDir()
+  mkdirSync(timedDir,{recursive:true})
+  const budgetOld = ['2099-02-01','2099-02-02'].map(date => {
+    const file = join(timedDir,`memory-${date}.db`)
+    copyFileSync(daily.path,file)
+    const time = new Date(date+'T12:00:00Z')
+    utimesSync(file,time,time)
+    return file
+  })
+  const deferred = timed.backupNow()
+  assert.equal(deferred.ok,true)
+  assert.equal(deferred.retentionDeferred,'verification-budget')
+  assert.ok(existsSync(deferred.path))
+  assert.ok(budgetOld.every(existsSync),'budget deferral does not prune any older files')
+  budgetDay = '2099-02-04'
+  clockStep = 0
+  const resumed = timed.backupNow()
+  assert.equal(resumed.ok,true)
+  assert.equal(resumed.retentionDeferred,undefined)
+  assert.equal(timed.listBackups().length,2,'a later verified rotation keeps just the healthy quota')
+
+  // Warm snapshots are cacheable but must be rechecked if their identity changes.
+  let cachedDay = '2099-02-01'
+  const cached = createBackup({ ...settings, db,
+    config:{backup:{dir:join(root,'warm cache'),keep:2}},
+    dayKeyOf:()=>cachedDay,monotonicNow:()=>0,
+  })
+  const firstCached = cached.backupNow()
+  assert.equal(firstCached.ok,true)
+  cachedDay = '2099-02-02'
+  const secondCached = cached.backupNow()
+  assert.equal(secondCached.ok,true)
+  writeFileSync(secondCached.path,'now invalid')
+  cachedDay = '2099-02-03'
+  assert.equal(cached.backupNow().ok,true)
+  assert.deepEqual(readFileSync(firstCached.path),goodBytes,'stale identity cannot make corrupt history use a slot')
+  assert.equal(readFileSync(secondCached.path,'utf8'),'now invalid')
+
+  // Cached checks are not trusted after their fixed lifetime.
+  let expireDay = '2099-02-01', expireClock = 0, expireStep = 0
+  const expires = createBackup({ ...settings, db,
+    config:{backup:{dir:join(root,'expired cache'),keep:2}},
+    dayKeyOf:()=>expireDay,
+    monotonicNow:()=>{ const now=expireClock; expireClock+=expireStep; return now },
+  })
+  const expiringOld = expires.backupNow()
+  assert.equal(expiringOld.ok,true)
+  expireDay = '2099-02-02'
+  const expiringNewer = expires.backupNow()
+  assert.equal(expiringNewer.ok,true)
+  expireDay = '2099-02-03'
+  expireClock = 48 * 60 * 60 * 1000
+  expireStep = 250
+  const expiration = expires.backupNow()
+  assert.equal(expiration.ok,true)
+  assert.equal(expiration.retentionDeferred,'verification-budget')
+  assert.ok(existsSync(expiringOld.path) && existsSync(expiringNewer.path))
 
   const shared = join(root,'shared #% backups')
   mkdirSync(shared)
