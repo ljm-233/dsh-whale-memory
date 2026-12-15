@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { tmpdir } from 'node:os'
-import { admitWebOwner, registerOwnerRoute } from '../lib/surface/web-owner.mjs'
+import { admitWebOwner, registerOwnerRoute, sendOwnerDiagnostics } from '../lib/surface/web-owner.mjs'
 import { registerTools } from '../lib/surface/tools.mjs'
 
 const owner = { principal: { kind: 'owner' } }
@@ -29,6 +29,23 @@ test('owner route asks the host for authentication and does not run the handler 
   assert.equal(count, 0)
   route.handler({}, response, owner)
   assert.equal(count, 1)
+})
+test('diagnostic responses only commit for an active owner', () => {
+  const send = peer => {
+    const result = {}
+    sendOwnerDiagnostics({}, {}, {
+      writeHead(code, headers) { Object.assign(result, { code, headers }); return this },
+      end(body) { result.body = body },
+    }, peer, { diagnostic: 'synthetic' })
+    return result
+  }
+  const ok = send(owner)
+  assert.equal(ok.code, 200)
+  assert.equal(ok.headers['cache-control'], 'no-store')
+  assert.deepEqual(JSON.parse(ok.body), { diagnostic: 'synthetic' })
+  for (const peer of [undefined, { principal: { kind: 'guest' } }, { ...owner, signal: AbortSignal.abort() }]) {
+    assert.deepEqual(send(peer), { code: 403, headers: { 'cache-control': 'no-store' }, body: undefined })
+  }
 })
 test('revoking a synthetic memory edit while embedding is pending cancels the write', async () => {
   let tool, allowed = true, embedStarts = 0, release
