@@ -10,7 +10,9 @@ import test from 'node:test'
 const script = new URL('../scripts/verify-endpoints.mjs', import.meta.url)
 function run(file, args, env = {}) {
   return new Promise((resolve, reject) => {
-    const p = spawn(file, args, { env: { ...process.env, WHALE_VERIFY_COOKIE: '', WHALE_DSH_BIN: '', ...env } })
+    const childEnv = { ...process.env, WHALE_VERIFY_COOKIE: '', WHALE_DSH_BIN: '', npm_execpath: '', ...env }
+    delete childEnv.NODE_TEST_CONTEXT
+    const p = spawn(file, args, { env: childEnv })
     let text = ''
     p.stdout.on('data', b => { text += b })
     p.stderr.on('data', b => { text += b })
@@ -104,6 +106,38 @@ test('verify.sh reports missing DSH explicitly and still fails when configured t
         const mixed = await run('bash', [verify], env)
         assert.equal(mixed.code, 1, mixed.text)
         assert.match(mixed.text, /0 通过 \/ 1 失败 \/ 4 未运行/)
+      })
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+test('verify.sh starts the package check with npm and does not mask a missing packaged asset',
+  { skip: process.platform === 'win32' }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'whale-verify-npm-'))
+    try {
+      for (const dir of ['scripts', 'lib', 'tests', 'docs/settings-page']) mkdirSync(join(root, dir), { recursive: true })
+      const verify = join(root, 'scripts', 'verify.sh')
+      copyFileSync(new URL('../scripts/verify.sh', import.meta.url), verify)
+      copyFileSync(script, join(root, 'scripts', 'verify-endpoints.mjs'))
+      copyFileSync(new URL('./test-package-settings-guide.mjs', import.meta.url),
+        join(root, 'tests', 'test-package-settings-guide.mjs'))
+      writeFileSync(join(root, 'lib', 'index.mjs'), 'export {}\n')
+      writeFileSync(join(root, 'package.json'), JSON.stringify({
+        name: 'synthetic-whale-verify', version: '1.0.0',
+        files: ['docs/settings-page.md', 'docs/settings-page/desktop.png', 'docs/settings-page/mobile.png'],
+        scripts: { 'test:package': 'node --test tests/test-package-settings-guide.mjs' },
+      }))
+      writeFileSync(join(root, 'README.md'), '[设置](docs/settings-page.md)\n')
+      writeFileSync(join(root, 'docs/settings-page.md'), '![桌面](settings-page/desktop.png)\n![手机](settings-page/mobile.png)\n')
+      for (const filename of ['desktop.png', 'mobile.png']) writeFileSync(join(root, 'docs/settings-page', filename), 'synthetic')
+      await withServer((req, res) => reply(res, 200, success[req.url.split('/').at(-1)]), async port => {
+        const env = { WHALE_VERIFY_PORT: port, npm_config_cache: join(root, '.npm-cache') }
+        const good = await run('bash', [verify], env)
+        assert.equal(good.code, 0, good.text)
+        assert.match(good.text, /1 通过 \/ 0 失败 \/ 0 未运行/)
+        rmSync(join(root, 'docs/settings-page/mobile.png'))
+        const broken = await run('bash', [verify], env)
+        assert.equal(broken.code, 1, broken.text)
+        assert.match(broken.text, /FAIL test-package-settings-guide\.mjs/)
       })
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
