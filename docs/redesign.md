@@ -42,10 +42,13 @@ node scripts/workspace-inspect.mjs <工作区根> <具体文件或目录>
 
 ## CI 验收
 
-- 代码推到 `main` 或 `redesign/**`，以及面向这些分支的 PR 时运行同一套检查。CI 不部署、不发布包，也不写仓库。
-- Windows、macOS、Linux 都执行核心烟测：临时 SQLite、回滚、嵌套 Git 路径与纯逻辑。Linux 额外跑全量回归和 React 设置页测试；CI 中缺 React 会失败，不会静默跳过。
-- 单独的 Linux DSH 宿主测试固定 `0.2.2-rc.5`。使用不带凭证的本地模拟服务，三个独立 profile 分别检查关卡、开卡和新用户。断言真实工具结果抵达下一次模型请求、没有继承旧偏好、且每个 profile 写进自己的 SQLite。这不验证真实模型的自主行为。
-- 本地复跑宿主测试：设置 `WHALE_DSH_BIN` 为所安装 DSH 包的 `lib/bin.js` 路径，运行 `npm run test:dsh`（目前这条宿主烟测在 Linux CI 跑；核心烟测是三平台）。
+现行矩阵见 [CI 维护与合并验收](ci.md) 和 [工作流](../.github/workflows/portable.yml)。面向 `main` 或 `redesign/**` 的推送与 PR 会运行检查；CI 不部署、不发布包，也不写仓库。
+
+- Linux、macOS、Windows 都运行 Node 24 便携测试；Windows 另验 PowerShell 5.1 安装回退和独立的 dsh-qqbot 0.5.6 回包。Linux 另验插件最低 Node 22.19.0，以及 React 设置页、全量回归和打包清单。
+- Linux 单独运行 DSH 宿主烟测（`0.2.2-rc.5`、`0.3.0-alpha.1`、`0.3.0-rc.2`）；另在 RC.1 与 RC.2 各跑隔离 Web/Chromium 的压缩交接和日记撤权，以及无界面优雅退出。Windows 便携与 QQ 通过不代表原生 Windows DSH Web 已验收；这些隔离检查也不验证真实模型的自主行为。
+- 本地复跑宿主烟测：设置 `WHALE_DSH_BIN` 为对应 DSH 包的 `lib/bin.js`，运行 `npm run test:dsh`。Web 还需要对应版本的宿主和 Playwright/Chromium，环境参数以工作流为准。
+
+最初的 `0.2.2-rc.5` 烟测用不带真实凭证的本地模拟服务，分别验证关卡、开卡和新用户的独立 profile。它检查工具结果是否真的抵达下一次模型请求，以及各 profile 是否各用自己的 SQLite；这条设计留作历史背景，不代表当前只测一个宿主版本。
 
 
 ## 真模型验收：先比任务成功，再比 token
