@@ -63,7 +63,9 @@ function preview({ snapshot, space }) {
     if (normalized.reduce((n,row)=>n+row.matches,0)!==uniqueRows) throw Error('overlapping-prefixes')
     return { mode:'snapshot-read-only', scopedEntries:scoped, matchedRows:uniqueRows, distinctUserTexts:distinct,
       withAssistant:normalized.reduce((n,row)=>n+row.withAssistant,0), prefixes:normalized,
-      classification:'prefix-candidates-not-deletion-approval' }
+      classification:'prefix-candidates-not-deletion-approval',
+      // Legacy entries do not attest who generated the stored input.
+      provenance:{ authority:'unavailable', unknownRows:uniqueRows, verifiedGeneratedRows:null } }
   } finally { db.close() }
 }
 try {
