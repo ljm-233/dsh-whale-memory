@@ -13,10 +13,10 @@
  *
  * 退出码：0 一致（没有副本时打 SKIP 也算 0），1 不一致。
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 const here = fileURLToPath(import.meta.url)
 const root = dirname(dirname(here))
@@ -164,6 +164,19 @@ function main(argv) {
   console.log(`\n一致：${report.profile}`)
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+// Older supported Node releases do not expose import.meta.main.
+function isMainFallback(entry) {
+  // In eval/print mode argv[1] can be an argument, not the entry script.
+  if (entry === undefined || entry === '-' || process.execArgv.some(
+    arg => /^(?:-(?:e|p|ep|pe)$|--(?:eval|print)(?:=|$))/u.test(arg),
+  )) return false
+  try {
+    return realpathSync.native(entry) === realpathSync.native(here)
+  } catch {
+    return false
+  }
+}
+
+if (typeof import.meta.main === 'boolean' ? import.meta.main : isMainFallback(process.argv[1])) {
   main(process.argv.slice(2))
 }

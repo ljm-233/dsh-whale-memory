@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 
 function fixtureEnv(home, dshHome) {
   const env = { ...process.env }
@@ -127,5 +128,58 @@ test('local installer and standalone verifier select the same profile', async (t
       const missingDshHome = join(root, 'missing')
       verify(missingDshHome, join(missingDshHome, 'profiles', 'web'), 0, true)
     })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('standalone verifier runs through a directory alias but stays inert on import', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'whale-verify-entry-'))
+  try {
+    const real = join(root, 'source')
+    const alias = join(root, 'source alias')
+    const profile = join(root, 'selected profile')
+    const entry = join(alias, 'scripts', 'verify-install.mjs')
+    mkdirSync(join(real, 'scripts'), { recursive: true })
+    copyFileSync(new URL('../scripts/verify-install.mjs', import.meta.url),
+      join(real, 'scripts', 'verify-install.mjs'))
+    try {
+      symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch (error) {
+      if (!['EACCES', 'EPERM', 'ENOSYS', 'ENOTSUP'].includes(error?.code)) throw error
+      t.skip(`Directory aliases unavailable: ${error.code}`)
+      return
+    }
+
+    const run = (...args) => {
+      const result = spawnSync(process.execPath, args, {
+        cwd: real, env: fixtureEnv(join(root, 'home')), encoding: 'utf8', timeout: 30_000,
+      })
+      if (result.error) throw result.error
+      assert.equal(result.signal, null)
+      return result
+    }
+    const verify = (status, skipped) => {
+      const result = run(entry, '--profile', profile, '--json')
+      assert.equal(result.status, status, result.stdout + result.stderr)
+      const report = JSON.parse(result.stdout)
+      assert.equal(report.profile, profile)
+      assert.equal(report.skipped, skipped)
+      assert.equal(report.ok, status === 0)
+    }
+
+    verify(0, true)
+    mkdirSync(profile)
+    writeFileSync(join(profile, 'package.json'), '{}')
+    verify(1, false)
+
+    const moduleURL = JSON.stringify(pathToFileURL(entry).href)
+    const driverCode = `await import(${moduleURL}); console.log('IMPORT_ONLY')`
+    const driver = join(real, 'driver.mjs')
+    writeFileSync(driver, driverCode)
+    for (const args of [[driver], ['--input-type=module', '-e', driverCode, entry]]) {
+      const imported = run(...args, '--profile', profile, '--json')
+      assert.equal(imported.status, 0, imported.stdout + imported.stderr)
+      assert.equal(imported.stdout.trim(), 'IMPORT_ONLY')
+      assert.equal(imported.stderr, '')
+    }
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
