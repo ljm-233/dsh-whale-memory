@@ -336,6 +336,97 @@ test('dedicated custom databases work independently; neither copies nor shared f
   assert.equal(connect('a',copyDir).cfg.diaryStatus(), 'store-owner-unverified')
 })
 
+test('reauthorized custom diary only uses its own still eligible messages', async t => {
+  const { root, keep } = diaryFixture(t, 'whale-diary-reauthorize-')
+  const { createWriterFor } = await import('../lib/domain/writer-wire.mjs')
+  const { createTurnRecorder } = await import('../lib/domain/turns.mjs')
+  const sid = 'shared-private-label', oldDay = '2026-03-11', day = '2026-03-12'
+  const at = date => +new Date(date + 'T12:00:00')
+  t.mock.timers.enable({ apis: ['Date'], now: at(day) })
+
+  function profile(name) {
+    const config = { instanceLabel: 'same name', memoryPath: join(root, 'stores', name, 'same-name'),
+      diary: { enabled: true, bindCustomStore: true }, privateContextSessionIds: [sid] }
+    const cfg = createConfigView({ config, profileDir: join(root, 'profiles', name) })
+    const db = keep(openMemory({ ...cfg, config, space: cfg.activeSpace }))
+    cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
+    assert.equal(cfg.diaryStatus(), 'ready')
+    db.prepare('INSERT INTO diary VALUES(?,?,?)').run(oldDay, 'LEGACY_' + name, at(oldDay))
+    db.prepare("INSERT INTO scoped_diary VALUES('default',?,?,?)").run(oldDay, 'SCOPED_' + name, at(oldDay))
+    db.prepare('INSERT INTO diary_source_scope VALUES(?,?)').run(oldDay, cfg.diaryApproval())
+    return { db, cfg, config }
+  }
+  const a = profile('a'), b = profile('b')
+  assert.notEqual(a.cfg.diaryApproval(), b.cfg.diaryApproval())
+  const aSource = a.db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
+    .run('default', 'AUTHORIZED_OTHER_STORE', '', at(oldDay)).lastInsertRowid
+  a.db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(aSource, sid)
+
+  const history = (db, date) => [
+    db.prepare('SELECT * FROM diary WHERE day=?').get(date),
+    db.prepare('SELECT * FROM scoped_diary WHERE day=?').get(date),
+    db.prepare('SELECT * FROM diary_source_scope WHERE day=?').get(date),
+  ]
+  const sources = db => db.prepare(`SELECT e.u, p.session_id FROM entries e
+    LEFT JOIN diary_entry_source p ON e.id=p.entry_id ORDER BY e.id`).all().map(row => [row.u, row.session_id])
+  const snapshotA = () => [
+    history(a.db, oldDay), history(a.db, day), sources(a.db),
+    a.db.prepare("SELECT v FROM meta WHERE k='diaryStoreOwnerV1'").get(),
+  ]
+  const beforeA = snapshotA()
+  const beforeB = history(b.db, oldDay)
+  const prompts = []
+  const diary = createDiary({ db: b.db, diaryApproval: b.cfg.diaryApproval, diarySessionIds: b.cfg.diarySessionIds,
+    diaryGeneration: b.cfg.diaryGeneration, bumpStat() {}, clamp,
+    async askModel(prompt) { prompts.push(prompt); return 'B_NEW_DIARY' },
+  })
+  let onEmbed
+  const writer = createWriterFor({ db: b.db, config: b.config, cfg: b.cfg, embed: async () => {
+    await onEmbed?.()
+    return []
+  }, bumpStat() {} })
+  const recorder = createTurnRecorder({ db: b.db, writer, cfg: b.cfg, associate: async () => {} })
+  const session = { id: sid, requestContext: () => ({ conversationKey: 'c2c:fixture' }) }
+  const sample = async text => {
+    recorder.handleSessionEvent(session, { type: 'user/message', data: { source: { kind: 'user' }, content: [{type:'text',text}] } })
+    await writer.flush(sid)
+  }
+  const approve = ids => {
+    b.config.privateContextSessionIds = ids
+    b.cfg.diaryConfigUpdated([['privateContextSessionIds']])
+  }
+
+  await sample('B_PREVIOUSLY_APPROVED')
+  // Backfill the older date separately: it must not have an eligible B message.
+  t.mock.timers.setTime(at(oldDay))
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  onEmbed = () => { started.resolve(); return release.promise }
+  const pending = sample('B_CANCELLED_INTAKE')
+  try {
+    await Promise.race([started.promise, pending.then(() => assert.fail('expected pending ordinary write'))])
+    approve([])
+    approve([sid])
+  } finally {
+    release.resolve()
+    await pending
+    onEmbed = undefined
+  }
+  assert.equal(b.cfg.diaryStatus(), 'ready')
+  assert.deepEqual(sources(b.db), [['B_PREVIOUSLY_APPROVED', sid], ['B_CANCELLED_INTAKE', null]])
+  assert.deepEqual(await diary.writeDiary(oldDay, {force:true}), { written: false, day: oldDay, reason: 'empty' })
+  assert.deepEqual(prompts, [])
+  assert.deepEqual(history(b.db, oldDay), beforeB)
+
+  t.mock.timers.setTime(at(day) + 1)
+  await sample('B_CURRENT_APPROVED')
+  assert.deepEqual(await diary.writeDiary(day, {force:true}), { written: true, day, text: 'B_NEW_DIARY' })
+  assert.equal(prompts.length, 1)
+  assert.deepEqual(prompts[0].split('\n').slice(1, -1), ['B_PREVIOUSLY_APPROVED', 'B_CURRENT_APPROVED'])
+  assert.equal(history(b.db, day)[1].text, 'B_NEW_DIARY')
+  assert.deepEqual(history(b.db, oldDay), beforeB)
+  assert.deepEqual(snapshotA(), beforeA, 'the other store must be unchanged on both dates')
+})
+
 test('a directory alias shares the correct owner only, including an NTFS junction', async t => {
   const { root, keep } = diaryFixture(t, '日记 隔离 #% ')
   const dir = join(root,'自定义 库 #%')
