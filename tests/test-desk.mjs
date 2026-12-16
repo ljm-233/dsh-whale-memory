@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { buildDesk, compressLadder, byteLen, deskCounts, readPromises } from '../lib/desk.mjs'
 import { createNightly } from '../lib/nightly.mjs'
 import { createNightlyTick } from '../lib/domain/heartbeat.mjs'
+import { dayKeyOf as localDayKey } from '../lib/shared.mjs'
 import { DESK_TOTAL_BYTES, DESK_MATTERS_BYTES } from '../lib/constants.mjs'
 
 let pass = 0
@@ -146,12 +147,36 @@ check('约读得到', readPromises(dir).includes('不自动删除'))
   } finally { reopened.close() }
   const failureDb = new DatabaseSync(fixture)
   try {
-    let attempts=0
-    const dayKeyOf = () => '2026-11-03'
-    const nightly=createNightly({db:failureDb,memoryDir:join(dir,'failed-backup-case'),dayKeyOf,backupNow(){attempts++;return {ok:false,reason:'verify-failed'}}})
-    const tick=createNightlyTick({nightly,cfg,dayKeyOf,log(){}})
-    tick(at);tick(at)
-    check('真实备份失败不记完成，当前调度器不自动反复备份',attempts===1 && !nightly.hasCompleted(dayKeyOf()))
+    let attempts=0, space='default', backupFails=true, enabled=true
+    const failedAt = new Date(2026,10,3,22,10)
+    const nextAt = new Date(2026,10,4,22,10)
+    const nightly = createNightly({
+      db:failureDb, memoryDir:join(dir,'failed-backup-case'), dayKeyOf:localDayKey, space:()=>space,
+      backupNow(){attempts++;return backupFails ? {ok:false,reason:'verify-failed'} : {ok:true}},
+    })
+    const tick = createNightlyTick({
+      nightly, cfg:{...cfg, activeSpace:()=>space, nightEnabled:()=>enabled}, dayKeyOf:localDayKey, log(){},
+    })
+    tick(failedAt);tick(failedAt)
+    check('真实备份失败当天不记完成，同空间不重试',attempts===1 && !nightly.hasCompleted(localDayKey(failedAt)))
+    space='other'
+    tick(failedAt)
+    check('同一库的失败备份当天不会因切换空间重试',attempts===1 && !nightly.hasCompleted(localDayKey(failedAt)))
+    const beforeReset=attempts
+    backupFails=false
+    space='default'
+    enabled=false
+    tick(nextAt)
+    enabled=true
+    tick(new Date(2026,10,4,22,0))
+    check('关闭夜班和未到时不尝试备份',attempts===beforeReset)
+    tick(nextAt);tick(nextAt)
+    check('次日自动解除备份失败屏障且同空间只完成一次',
+      attempts===beforeReset+1 && nightly.hasCompleted(localDayKey(nextAt),'default') && !nightly.hasCompleted(localDayKey(nextAt),'other'))
+    space='other'
+    tick(nextAt);tick(nextAt)
+    check('同日备份健康时各空间仍独立完成',
+      attempts===beforeReset+2 && nightly.hasCompleted(localDayKey(nextAt),'default') && nightly.hasCompleted(localDayKey(nextAt),'other'))
   } finally { failureDb.close() }
 }
 
