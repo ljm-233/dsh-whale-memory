@@ -1,11 +1,11 @@
 name: Whale package archive and npm import (Windows and macOS)
 on:
   push:
-    branches: [pilot/whale-package-archive-npm-20261216]
+    branches: [pilot/whale-package-archive-npm-v4-20261216]
 permissions: {}
 jobs:
   archive-import:
-    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-package-archive-npm-20261216' && github.event_name == 'push' && github.event.created && github.run_attempt == 1
+    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-package-archive-npm-v4-20261216' && github.event_name == 'push' && github.event.created && github.sha == github.event.after && github.run_attempt == 1
     strategy:
       fail-fast: false
       matrix:
@@ -42,7 +42,31 @@ jobs:
           $code = 1
           $proof = $null
           try {
-              $node = (Get-Command node -CommandType Application).Source
+              # setup-node prepends its pinned executable. Select the first PATH result;
+              # later results are usually stock Node and are never a fallback.
+              $applications = @(Get-Command -Name node -CommandType Application -ErrorAction Stop)
+              if ($applications.Count -lt 1) { throw 'ARCHIVE_NPM_IMPORT_STOP NODE_PIN' }
+              $nodeSource = $applications[0].Source
+              if ($nodeSource -isnot [string] -or [string]::IsNullOrWhiteSpace($nodeSource) -or
+                  -not [System.IO.Path]::IsPathFullyQualified($nodeSource)) {
+                  throw 'ARCHIVE_NPM_IMPORT_STOP NODE_PIN'
+              }
+              $nodeFile = Get-Item -LiteralPath $nodeSource -Force -ErrorAction Stop
+              $nodeLeaf = if ($env:WHALE_PLATFORM -ceq 'win32') { 'node.exe' } else { 'node' }
+              if ($nodeFile -isnot [System.IO.FileInfo] -or -not $nodeFile.Exists -or $nodeFile.Name -cne $nodeLeaf -or
+                  ($nodeFile.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                  throw 'ARCHIVE_NPM_IMPORT_STOP NODE_PIN'
+              }
+              $node = $nodeFile.FullName
+              if ($env:WHALE_PLATFORM -ceq 'darwin') {
+                  $execute = [System.IO.UnixFileMode]::UserExecute -bor [System.IO.UnixFileMode]::GroupExecute -bor [System.IO.UnixFileMode]::OtherExecute
+                  if (([System.IO.File]::GetUnixFileMode($node) -band $execute) -eq 0) { throw 'ARCHIVE_NPM_IMPORT_STOP NODE_PIN' }
+              }
+              $nodePin = @(& $node '-e' 'console.log(process.platform + " " + process.arch + " " + process.version)')
+              $nodeExit = $LASTEXITCODE
+              if ($nodeExit -ne 0 -or $nodePin.Count -ne 1 -or $nodePin[0] -cne ($env:WHALE_PLATFORM + ' ' + $env:WHALE_ARCH + ' v24.24.0')) {
+                  throw 'ARCHIVE_NPM_IMPORT_STOP NODE_PIN'
+              }
               $controller = Join-Path $root 'archive-smoke.mjs'
               $javascript = @'
           import assert from 'node:assert/strict'
