@@ -1,5 +1,9 @@
 // Read-only release check for the npm-emitted regular USTAR subset used here.
 // node experiments/release-verify-archive.mjs --verify-only --archive <tgz> --name dsh-whale-memory --version <version> --sha256 <trusted hex>
+// Optional group: --expect-manifest <file> --expect-manifest-sha256 <hex>
+//                 --expect-commit <oid> --expect-profile-sha256 <hex>
+// These pins come from the caller's independently recorded source/profile, not the archive.
+// Expected manifest v1 is compact UTF-8 JSON plus LF, with files sorted by path.
 // SHA-256 checks the supplied bytes against independent evidence, not the origin
 // of those bytes. This does not extract, install, execute, sign, publish, or use npm.
 import assert from 'node:assert/strict'
@@ -12,6 +16,9 @@ const name = 'dsh-whale-memory'
 const versionPattern = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.(?:0|[1-9][0-9]*))?(?![\s\S])/
 const digestPattern = /^[a-f0-9]{64}(?![\s\S])/
 const maxArchiveBytes = 10_000_000
+const maxManifestBytes = 256 * 1024
+const commitPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/
+const manifestOptions = ['--expect-manifest', '--expect-manifest-sha256', '--expect-commit', '--expect-profile-sha256']
 const companionRootManifests = new Set(['corpus/package.json', 'proactive/package.json'])
 const entrypoints = {
   '.': './lib/index.mjs', './cordis.patch.yml': './cordis.patch.yml',
@@ -94,11 +101,11 @@ export function inspectPlainUstar(tgz) {
   return contents
 }
 
-function readArchive(path) {
+function readRegularFile(path, maxBytes) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   try {
     const stat = fstatSync(fd)
-    assert.ok(stat.isFile() && stat.size > 0 && stat.size <= maxArchiveBytes)
+    assert.ok(stat.isFile() && stat.size > 0 && stat.size <= maxBytes)
     // Bound reads even if the explicitly supplied file changes after fstat.
     const bytes = Buffer.alloc(stat.size + 1)
     let n = 0
@@ -114,19 +121,72 @@ function readArchive(path) {
   }
 }
 
+function exactKeys(value, keys) {
+  return value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
+}
+
+function parseExpectedManifest(bytes, { version, commit, profileSha256 }) {
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  const value = JSON.parse(text)
+  // Round-trip the compact format to reject duplicate JSON keys and alternate encodings.
+  assert.equal(JSON.stringify(value) + '\n', text)
+  assert.ok(exactKeys(value, ['schema', 'package', 'version', 'commit', 'tree', 'profileSha256', 'files']))
+  assert.equal(value.schema, 'whale-release-manifest-v1')
+  assert.equal(value.package, name)
+  assert.equal(value.version, version)
+  assert.equal(value.commit, commit)
+  assert.equal(value.profileSha256, profileSha256)
+  assert.ok(typeof value.tree === 'string' && value.tree.length === commit.length && commitPattern.test(value.tree))
+  assert.ok(Array.isArray(value.files) && value.files.length > 0 && value.files.length <= 600)
+  let previous = ''
+  const folded = new Set()
+  for (const entry of value.files) {
+    assert.ok(exactKeys(entry, ['path', 'size', 'sha256']))
+    assert.ok(typeof entry.path === 'string' && entry.path.length <= 255 && entry.path > previous)
+    safeMember(entry.path)
+    const normalized = entry.path.toLowerCase()
+    assert.ok(!folded.has(normalized))
+    folded.add(normalized)
+    assert.ok(Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= 24_000_000)
+    assert.ok(typeof entry.sha256 === 'string' && digestPattern.test(entry.sha256))
+    previous = entry.path
+  }
+  return value.files
+}
+
 export function verifyArchive(args) {
   let step = 'arguments'
   try {
-    assert.ok(args.length === 9 && args[0] === '--verify-only')
+    assert.ok((args.length === 9 || args.length === 17) && args[0] === '--verify-only')
+    const matching = args.length === 17
+    const allowed = ['--archive', '--name', '--version', '--sha256', ...(matching ? manifestOptions : [])]
     const flags = new Map()
-    for (let i = 1; i < args.length; i += 2) flags.set(args[i], args[i + 1])
+    for (let i = 1; i < args.length; i += 2) {
+      assert.ok(allowed.includes(args[i]) && !flags.has(args[i]))
+      flags.set(args[i], args[i + 1])
+    }
     const archive = flags.get('--archive')
     const version = flags.get('--version')
     const expectedDigest = flags.get('--sha256')
     assert.ok(archive && flags.get('--name') === name && versionPattern.test(version) && digestPattern.test(expectedDigest))
+    let expectedFiles, manifestSha256
+    if (matching) {
+      const file = flags.get('--expect-manifest')
+      manifestSha256 = flags.get('--expect-manifest-sha256')
+      const commit = flags.get('--expect-commit')
+      const profileSha256 = flags.get('--expect-profile-sha256')
+      assert.ok(file && digestPattern.test(manifestSha256) && commitPattern.test(commit) && digestPattern.test(profileSha256))
+      step = 'manifest-read'
+      const data = readRegularFile(file, maxManifestBytes)
+      step = 'manifest-sha256'
+      assert.equal(createHash('sha256').update(data).digest('hex'), manifestSha256)
+      step = 'manifest-metadata'
+      expectedFiles = parseExpectedManifest(data, { version, commit, profileSha256 })
+    }
 
     step = 'archive-read'
-    const bytes = readArchive(archive)
+    const bytes = readRegularFile(archive, maxArchiveBytes)
     step = 'sha256'
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     assert.equal(sha256, expectedDigest)
@@ -148,6 +208,20 @@ export function verifyArchive(args) {
     const paths = [...members.keys()].sort()
     // Exclude these two companion root manifests, not arbitrary companion code.
     assert.ok(paths.every(path => !companionRootManifests.has(path.toLowerCase())))
+    if (matching) {
+      step = 'manifest-mismatch'
+      assert.equal(members.size, expectedFiles.length)
+      for (const { path, size, sha256: expectedSha } of expectedFiles) {
+        const contents = members.get(path)
+        assert.ok(contents && contents.length === size)
+        assert.equal(createHash('sha256').update(contents).digest('hex'), expectedSha)
+      }
+      return {
+        verified: 'local-archive-manifest-match', package: name, version, sha256, manifestSha256,
+        archiveBytes: bytes.length, matchedFiles: members.size,
+        sourceProvenance: 'not-checked', publishAuthorization: 'not-granted-by-verifier',
+      }
+    }
     return {
       verified: 'local-archive-metadata-only', package: name, version, sha256,
       archiveBytes: bytes.length, files: paths.map(path => ({ path, size: members.get(path).length })),

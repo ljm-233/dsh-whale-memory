@@ -131,3 +131,79 @@ test('case-mixed companion root manifest is also excluded', t => {
   const files = { ...fixtureFiles, 'Proactive/Package.JSON': '{"private":true}' }
   invalid(fixture(t, gzipSync(tar(files))).run(), 'files')
 })
+
+// Freeze independent expected fixture metadata rather than inspecting the tarball.
+const pinnedCommit = 'a'.repeat(40)
+const pinnedProfile = 'd'.repeat(64)
+const expectedFiles = Object.freeze([
+  Object.freeze({ path: 'client.js', size: 17,
+    sha256: 'd35ce5bb093d6fbf95e52cc9eb512d705cc77c59761ec58696b3c0d247605211' }),
+  Object.freeze({ path: 'cordis.patch.yml', size: 11,
+    sha256: 'cb580e55538339736d3df6a04d4c364c14e6781fd537aa201f459f49a88edf34' }),
+  Object.freeze({ path: 'lib/index.mjs', size: 45,
+    sha256: '122acb19a4584ad2ad684214cf985491e8f99eed3794eee3938610015abc5347' }),
+  Object.freeze({ path: 'package.json', size: 225,
+    sha256: '2d41ff8014f13e4ca09eb328f1fa5f57c9fa4aaf78f58e427b0840278f0708b6' }),
+])
+const expected = Object.freeze({
+  schema: 'whale-release-manifest-v1', package: name, version,
+  commit: pinnedCommit, tree: 'b'.repeat(40), profileSha256: pinnedProfile, files: expectedFiles,
+})
+
+function optInFixture(t) {
+  const bytes = gzipSync(tar(fixtureFiles))
+  const base = fixture(t, bytes)
+  const path = join(base.dir, 'expected-manifest.json')
+  const pin = (value, text = JSON.stringify(value) + '\n') => {
+    writeFileSync(path, text)
+    return [...base.args, '--expect-manifest', path, '--expect-manifest-sha256', sha(text),
+      '--expect-commit', pinnedCommit, '--expect-profile-sha256', pinnedProfile]
+  }
+  return { ...base, bytes, pin }
+}
+
+test('opt-in compares frozen files and keeps legacy JSON identical', t => {
+  const { run, bytes, pin } = optInFixture(t)
+  const legacy = JSON.stringify({
+    verified: 'local-archive-metadata-only', package: name, version, sha256: sha(bytes),
+    archiveBytes: bytes.length, files: expectedFiles.map(({ path, size }) => ({ path, size })),
+    sourceProvenance: 'not-checked', publishAuthorization: 'not-granted-by-verifier',
+  }) + '\n'
+  assert.equal(run().stdout, legacy)
+  const args = pin(expected)
+  const out = run(args)
+  assert.equal(out.status, 0, out.stderr)
+  assert.equal(out.stderr, '')
+  assert.deepEqual(JSON.parse(out.stdout), {
+    verified: 'local-archive-manifest-match', package: name, version, sha256: sha(bytes),
+    manifestSha256: args[12], archiveBytes: bytes.length, matchedFiles: expectedFiles.length,
+    sourceProvenance: 'not-checked', publishAuthorization: 'not-granted-by-verifier',
+  })
+  assert.equal(run().stdout, legacy)
+})
+
+test('opt-in rejects incomplete/duplicate/unknown flags and unbound or invalid manifests', t => {
+  const { run, pin } = optInFixture(t)
+  const args = pin(expected)
+  invalid(run(args.slice(0, -2)), 'arguments')
+  invalid(run(args.with(15, '--expect-commit')), 'arguments')
+  invalid(run(args.with(15, '--different-option')), 'arguments')
+  invalid(run(args.with(10, 'MISSING_FIXTURE_MANIFEST')), 'manifest-read')
+  invalid(run(args.with(12, 'f'.repeat(64))), 'manifest-sha256')
+  invalid(run(args.with(14, 'f'.repeat(40))), 'manifest-metadata')
+  invalid(run(args.with(16, 'f'.repeat(64))), 'manifest-metadata')
+  invalid(run(args.with(8, 'f'.repeat(64))), 'sha256')
+  invalid(run(pin({ ...expected, files: expectedFiles.with(0, { ...expectedFiles[0], size: -1 }) })), 'manifest-metadata')
+  invalid(run(pin({ ...expected, files: [expectedFiles[0], ...expectedFiles] })), 'manifest-metadata')
+  invalid(run(pin(expected, '{"version":"' + version + '",' + JSON.stringify(expected).slice(1) + '\n')), 'manifest-metadata')
+})
+
+test('opt-in rejects missing/extra paths, wrong lengths and same-length different digests', t => {
+  const { run, pin } = optInFixture(t)
+  for (const files of [
+    expectedFiles.slice(1),
+    [...expectedFiles, { ...expectedFiles[0], path: 'zz-extra.txt' }],
+    expectedFiles.with(0, { ...expectedFiles[0], size: expectedFiles[0].size + 1 }),
+    expectedFiles.with(0, { ...expectedFiles[0], sha256: 'f'.repeat(64) }),
+  ]) invalid(run(pin({ ...expected, files })), 'manifest-mismatch')
+})
