@@ -28,6 +28,19 @@ node experiments/release-verify-archive.mjs --verify-only --archive "$ARCHIVE" -
 
 这个检查核对包名、版本和必需入口，并列出归档文件。文件清单是否完整须另行核对；摘要匹配不证明发行来源，也不算宿主验收。
 
+若已独立冻结预期清单，可在原命令上同时加下面四个参数。四项必须齐全；校验失败不会回退到只列文件。这是本地只读核验，不上传归档，也不发布。
+
+```sh
+node experiments/release-verify-archive.mjs --verify-only --archive "$ARCHIVE" \
+  --name dsh-whale-memory --version "$CANDIDATE_VERSION" --sha256 "$EXPECTED_SHA" \
+  --expect-manifest "$EXPECTED_MANIFEST" --expect-manifest-sha256 "$EXPECTED_MANIFEST_SHA" \
+  --expect-commit "$EXPECTED_COMMIT" --expect-profile-sha256 "$EXPECTED_PROFILE_SHA"
+```
+
+清单使用 `whale-release-manifest-v1`：无 BOM 的紧凑单行 UTF-8 JSON（例如 `JSON.stringify(value) + "\n"`，末尾仅一个 LF）；记录包名、版本、完整 Git commit/tree、打包配置摘要及按路径排序的 `files`（每项为 `path`、`size`、`sha256`）。调用方先从已核对的 Git 树原始字节和固定的 npm 打包规则独立生成、冻结清单，再核验待验包；不要用待验包或它的文件列表回填预期。命令中的 SHA-256 参数均为 64 位小写十六进制，清单摘要、提交 ID 和打包配置摘要应来自包外记录。
+
+`local-archive-manifest-match` 只说明包内路径、字节数和 SHA-256 与冻结清单相符。工具核对声明的提交 ID，tree 只检查格式；调用方仍须独立核对 commit/tree 的关系。匹配不证明它们实际参与构建、发行来源、任何平台的宿主验收或发布获准。
+
 ## 第二阶段：仅在临时 QA profile 验收
 
 先写明 OS、DSH、Node 版本和涉及的连接器。使用独立测试目录、已建好的临时 QA profile 和合成库，核对不指向现役；本阶段不承诺离线，也不授权部署。
