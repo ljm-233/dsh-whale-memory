@@ -11,16 +11,24 @@ $root   = Split-Path -Parent $PSScriptRoot
 $libs   = Join-Path $env:USERPROFILE '.dsh-whale\pylibs'
 $models = Join-Path $env:USERPROFILE '.dsh-whale\models\bge-small-zh-v1.5-int8'
 
+function Test-EmbedModelFiles {
+    (Test-Path -LiteralPath (Join-Path $models 'model.onnx') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $models 'tokenizer.json') -PathType Leaf)
+}
+
 Write-Host "[1/3] 装 Python 依赖到 $libs"
-if (-not (Test-Path $libs)) {
+if (-not (Test-Path -LiteralPath $libs -PathType Container)) {
     uv pip install --target $libs onnxruntime numpy
+    if ($LASTEXITCODE -ne 0) { throw "uv (onnxruntime/numpy) failed: exit code $LASTEXITCODE" }
 }
 
 Write-Host "[2/3] 准备模型到 $models"
-if (-not (Test-Path (Join-Path $models 'model.onnx'))) {
+$env:WHALE_MODEL_DIR = $models
+if (-not (Test-EmbedModelFiles)) {
     New-Item -ItemType Directory -Force -Path $models | Out-Null
     # 两个文件：model.onnx + tokenizer.json
     uv pip install --target $libs huggingface_hub
+    if ($LASTEXITCODE -ne 0) { throw "uv (huggingface_hub) failed: exit code $LASTEXITCODE" }
     $env:PYTHONPATH = $libs
     python -c @"
 import os, shutil
@@ -30,12 +38,13 @@ for name in ('model.onnx', 'tokenizer.json'):
     p = hf_hub_download('BAAI/bge-small-zh-v1.5', name, local_dir=dst)
     print('下载', name, '→', p)
 "@
+    if ($LASTEXITCODE -ne 0) { throw "Python model download failed: exit code $LASTEXITCODE" }
+    if (-not (Test-EmbedModelFiles)) { throw 'Expected model.onnx and tokenizer.json after download' }
 } else {
     Write-Host "模型已存在，跳过"
 }
 
 Write-Host "[3/3] 启动向量服务（新窗口，关掉窗口就停）"
-$env:WHALE_MODEL_DIR = $models
 $env:PYTHONPATH = $libs
 Start-Process powershell -ArgumentList @(
     '-NoExit', '-NoProfile', '-Command',
