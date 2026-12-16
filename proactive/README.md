@@ -198,13 +198,15 @@ curl -X POST -H 'content-type: application/json' \
 
 ## 自检
 
+从源码仓库根目录运行：
+
 ```bash
-node test-selfcheck.mjs   # 判定逻辑（纯函数）
-node test-client.mjs      # 设置页（模拟客户端运行时，SSR 出 HTML）
+npm --prefix ./proactive test
 ```
 
 用例重点测「不该发」：静默时段、冷却期、用户活跃、配额用完，以及优先级顺序；
 另外覆盖门槛可配置、手动触发、以及归档条目不能被当成跟进素材。
+投递边界用例使用合成数据，不连接 QQ。
 
 ## 已知限制
 

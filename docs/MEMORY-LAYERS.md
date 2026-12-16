@@ -47,7 +47,7 @@
   - `node scripts/memory-tidy.mjs --db "./synthetic.snapshot.db" --dry-run`：只读预览库务整理。`--db` 必填，可传以 `.db` 结尾的文件或含 `memory.db` 的目录；未确认目标时不要执行。显式指定的整理阈值必须是有限数字。不从 `memoryPath` 猜库，也不回退到独立默认库。用 `npm run tidy -- --db …` 时同样要显式指定。
   - `node ruminate.js` 定期联想
   - `node scripts/export-memory.mjs` 导出人读副本
-  - 备份：`lib/backup.mjs`（`VACUUM INTO` + 当场校验 + 轮转），**没有单独的命令行**——
+  - 备份：`lib/core/backup.mjs`（`VACUUM INTO` + 当场校验 + 轮转），**没有单独的命令行**——
     插件内每 6 小时自查一次要不要备；手动库务整理在写入前也会强制备一份。
     想立刻备一份：`curl -X POST http://127.0.0.1:3080/dsh-whale-memory/backups`（同地址 GET 看现有几份、放在哪）
 
