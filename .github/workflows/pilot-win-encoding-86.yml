@@ -1,37 +1,156 @@
-name: PR 86 native Windows encoding pilot
+name: PR 86 Windows 2022 decoder control
 on:
   push:
-    branches: [pilot/whale-86-win-native-20261216]
-permissions:
-  contents: read
+    branches: [pilot/whale-86-wsh-2022-20261216]
+permissions: {}
 jobs:
-  verify:
-    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-86-win-native-20261216' && github.event_name == 'push' && github.event.created && github.run_attempt == 1
-    runs-on: windows-2025
-    timeout-minutes: 5
+  decoder-control:
+    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-86-wsh-2022-20261216' && github.event_name == 'push' && github.event.created && github.run_attempt == 1
+    runs-on: windows-2022
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        env:
-          GIT_CONFIG_COUNT: '1'
-          GIT_CONFIG_KEY_0: core.autocrlf
-          GIT_CONFIG_VALUE_0: 'false'
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Verify native Windows encoding with inert fixtures
+      - name: Check fixed test-string decoding only
         shell: powershell -NoLogo -NoProfile -NonInteractive -File "{0}"
         run: |
+          # Second-host decoder capability probe. Never run on a real workstation.
+          $DisposableHost = [switch]($env:CI -eq 'true' -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_OS -ceq 'Windows')
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $LASTEXITCODE -ne 0) { throw 'Checkout pin mismatch' }
-          if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'NOT_RUN: Windows PowerShell 5.1 missing' }
-          $driver = Join-Path $env:GITHUB_WORKSPACE 'tests/test-embed-startup-unicode-windows.ps1'
-          $candidate = Join-Path $env:GITHUB_WORKSPACE 'scripts/install-embed-startup.ps1'
-          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash.ToLowerInvariant() -cne '88173db014dcd8e45e01a2d0cf584bba4645a6499e0ca246f68f62a7b0ed34bd') { throw 'Fixture pin mismatch' }
-          if ((git hash-object --no-filters -- $candidate) -cne '5077749998e85766cfc55a1ab988e5f75a570650' -or $LASTEXITCODE -ne 0) { throw 'Candidate code pin mismatch' }
-          $markers = @(& $driver -IsolatedGitHubRunner)
-          $expected = @('PS51_RENDER_BYTES_OK', 'WSH_ASCII_CONTROL_OK', 'WSH_UTF16_SOURCE_OK', 'WINDOWS_UNICODE_LAUNCHER_FIXTURE_OK')
-          if ($markers.Count -ne $expected.Count) { throw 'Incomplete fixture evidence' }
-          for ($i = 0; $i -lt $expected.Count; $i++) {
-            if ($markers[$i] -cne $expected[$i]) { throw 'Unexpected fixture evidence' }
+          $ProgressPreference = 'SilentlyContinue'
+
+          function Report($Phase, $Result, $ExitClass, $OutClass, $ErrClass) {
+              [Console]::WriteLine("$Phase RESULT=$Result EXIT=$ExitClass STDOUT=$OutClass STDERR=$ErrClass")
           }
-          $markers
+          function Assert-PlainAncestors([string]$Path) {
+              $dir = [IO.DirectoryInfo]::new($Path)
+              while ($null -ne $dir) {
+                  if (-not $dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                      throw 'unsafe-root'
+                  }
+                  $dir = $dir.Parent
+              }
+          }
+
+          if (-not $DisposableHost -or [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
+              $PSVersionTable.PSEdition -cne 'Desktop' -or
+              $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+              [Console]::WriteLine('DECODER_NOT_RUN_PREFLIGHT')
+              exit 2
+          }
+
+          function Invoke-Probe([string]$Mode) {
+              $nl = [string][char]13 + [char]10
+              if ($Mode -ceq 'UTF16') {
+                  $leaf = 'decode-only.vbs'
+                  $marker = 'WSH_UTF16_SOURCE_OK'
+                  $literal = ([string][char]0x6D4B) + ([string][char]0x8BD5)
+                  $body = @('Option Explicit',
+                      ('If StrComp("{0} path", ChrW(27979) & ChrW(35797) & " path", vbBinaryCompare) <> 0 Then WScript.Quit 38' -f $literal),
+                      'WScript.Echo "WSH_UTF16_SOURCE_OK"', 'WScript.Quit 0') -join $nl
+                  $expectedHash = '2a4f0d6c6fe11b99828dbb8b209e604dbd2b91115e10d6cdc2988d460c8ec5cb'
+                  [byte[]]$bytes = [byte[]]@(0xff, 0xfe) + [Text.Encoding]::Unicode.GetBytes($body + $nl)
+              } else {
+                  $leaf = 'ascii-control.vbs'
+                  $marker = 'WSH_ASCII_CONTROL_OK'
+                  $body = @('Option Explicit',
+                      'If StrComp("plain path", "plain path", vbBinaryCompare) <> 0 Then WScript.Quit 37',
+                      'WScript.Echo "WSH_ASCII_CONTROL_OK"', 'WScript.Quit 0') -join $nl
+                  $expectedHash = '01b2773d89b0f5f09dc1a50306721dc46a135d58245144802535e996394c9e00'
+                  [byte[]]$bytes = [Text.Encoding]::ASCII.GetBytes($body + $nl)
+              }
+              Assert-PlainAncestors $scratch
+              $path = [IO.Path]::GetFullPath([IO.Path]::Combine($scratch, $leaf))
+              if ([IO.Path]::GetDirectoryName($path) -cne $scratch -or $path -match '["\r\n]') {
+                  throw 'unsafe-path'
+              }
+              $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+              try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+              if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -or
+                  (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedHash) {
+                  throw 'fixture-pin'
+              }
+              # PS5.1 uses .NET Framework, which has no ProcessStartInfo.ArgumentList.
+              # The sole quoted path is generated above and cannot contain a quote or end
+              # in a backslash. No shell, substitute interpreter, script arg or other path.
+              $job = [Diagnostics.Process]::new()
+              try {
+                  $job.StartInfo.FileName = $cscript
+                  $job.StartInfo.Arguments = '//B //NoLogo //T:8 "' + $path + '"'
+                  $job.StartInfo.WorkingDirectory = $scratch
+                  $job.StartInfo.UseShellExecute = $false
+                  $job.StartInfo.CreateNoWindow = $true
+                  $job.StartInfo.RedirectStandardOutput = $true
+                  $job.StartInfo.RedirectStandardError = $true
+                  try { $started = $job.Start() } catch { $started = $false }
+                  if (-not $started) {
+                      Report $Mode START_FAILED NOT_OBSERVED NOT_OBSERVED NOT_OBSERVED
+                      return $false
+                  }
+                  $outTask = $job.StandardOutput.ReadToEndAsync()
+                  $errTask = $job.StandardError.ReadToEndAsync()
+                  if (-not $job.WaitForExit(12000)) {
+                      try { $job.Kill(); $null = $job.WaitForExit(2000) } catch { }
+                      Report $Mode TIMEOUT NOT_OBSERVED NOT_OBSERVED NOT_OBSERVED
+                      return $false
+                  }
+                  $exitClass = if ($job.ExitCode -eq 0) { 'ZERO' } else { 'NONZERO' }
+                  if (-not $outTask.Wait(2000) -or -not $errTask.Wait(2000)) {
+                      Report $Mode IO_TIMEOUT $exitClass NOT_OBSERVED NOT_OBSERVED
+                      return $false
+                  }
+                  $stdout = $outTask.Result
+                  $stderr = $errTask.Result
+                  $outClass = if ($stdout -ceq $marker -or $stdout -ceq ($marker + $nl) -or
+                      $stdout -ceq ($marker + [char]10)) { 'EXPECTED_ONLY' } elseif ($stdout -eq '') { 'EMPTY' } else { 'OTHER' }
+                  $errClass = if ($stderr -eq '') { 'EMPTY' } else { 'PRESENT' }
+                  $ok = $exitClass -ceq 'ZERO' -and $outClass -ceq 'EXPECTED_ONLY'
+                  $result = if ($ok) { 'OK' } else { 'CONTROL_UNCONFIRMED' }
+                  Report $Mode $result $exitClass $outClass $errClass
+                  return $ok
+              } finally { $job.Dispose() }
+          }
+
+          $scratch = $null
+          $ready = $false
+          $code = 2
+          $terminal = 'DECODER_NOT_RUN_SETUP'
+          try {
+              $cscript = [IO.Path]::Combine([Environment]::SystemDirectory, 'cscript.exe')
+              if (-not [IO.File]::Exists($cscript)) {
+                  [Console]::WriteLine('DECODER_NOT_RUN_ENGINE')
+                  exit 2
+              }
+              if ([IO.File]::GetAttributes($cscript) -band [IO.FileAttributes]::ReparsePoint) { throw 'unsafe-engine' }
+              $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+              if ($temp -notmatch '^[A-Za-z]:\\' -or $temp -match '["\r\n]') { throw 'unsafe-temp' }
+              Assert-PlainAncestors $temp
+              $scratch = [IO.Path]::Combine($temp, ('whale86 decoder ' + [Guid]::NewGuid().ToString('N')))
+              if ([IO.Directory]::Exists($scratch) -or [IO.File]::Exists($scratch)) { throw 'scratch-collision' }
+              $null = [IO.Directory]::CreateDirectory($scratch)
+              $ready = $true
+              if (Invoke-Probe 'ASCII') {
+                  $terminal = 'DECODER_UTF16_UNCONFIRMED'; $code = 1
+                  if (Invoke-Probe 'UTF16') { $terminal = 'DECODER_CAPABILITY_OK'; $code = 0 }
+              } else { $terminal = 'DECODER_NOT_RUN_ASCII' }
+          } catch {
+              $terminal = 'DECODER_ABORTED'
+              if ($code -eq 0) { $code = 1 }
+          } finally {
+              if ($ready) {
+                  try {
+                      Assert-PlainAncestors $scratch
+                      foreach ($leaf in @('ascii-control.vbs','decode-only.vbs')) {
+                          $path = [IO.Path]::Combine($scratch, $leaf)
+                          if ([IO.File]::Exists($path)) {
+                              if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'unsafe-cleanup' }
+                              [IO.File]::Delete($path)
+                          }
+                      }
+                      [IO.Directory]::Delete($scratch, $false)
+                  } catch {
+                      [Console]::WriteLine('DECODER_CLEANUP_INCOMPLETE')
+                      if ($code -eq 0) { $terminal = 'DECODER_ABORTED'; $code = 1 }
+                  }
+              }
+          }
+          [Console]::WriteLine($terminal)
+          exit $code
