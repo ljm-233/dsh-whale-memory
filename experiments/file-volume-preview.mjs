@@ -17,7 +17,8 @@ function hasPlainFinalPointer(input, start) {
   if (lf >= 0 && lf !== input.length - 1) return false
   const end = lf < 0 ? input.length : lf - Number(input[lf - 1] === 13)
   const line = input.toString('utf8', start, end)
-  return line.length > 0 && !/^[\s<#>~\x60]|[\r\0]|^(?:[-+*]|[0-9]+[.)])[ \t]|^(?:[-*_][ \t]*){3,}$/.test(line)
+  const bareListMarker = /^(?:[-+*]|[0-9]{1,9}[.)])$/.test(line)
+  return line.length > 0 && !bareListMarker && !/^[\s<#>~\x60]|[\r\0]|^(?:[-+*]|[0-9]+[.)])[ \t]|^(?:[-*_][ \t]*){3,}$/.test(line)
 }
 
 export function previewVolumes(input, { month, style, keepArchivePointer = false } = {}) {

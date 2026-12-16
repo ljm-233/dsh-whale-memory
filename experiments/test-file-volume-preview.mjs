@@ -261,6 +261,21 @@ test('marker is not inferred from bare prose or recognized inside fenced example
   ]).undatedRanges, [])
 })
 
+test('archive pointer rejects empty list items without rejecting plain text', () => {
+  const prior = '## 2026-11-30 合成旧条目\n\n'
+  const marker = POINTER_MARKER + '\n'
+  const unavailable = { status: 'unavailable', reason: 'invalid-archive-pointer' }
+  for (const eol of ['', '\n', '\r\n']) {
+    for (const footer of ['-', '+', '*', '1.', '1)']) {
+      assert.deepEqual(previewVolumes(Buffer.from(prior + marker + footer + eol), pointerOptions), unavailable)
+    }
+    for (const footer of ['-foo', '1.foo']) {
+      const pointer = marker + footer + eol
+      verify(Buffer.from(prior + pointer), pointerOptions, [['2026-11', prior], ['keep', pointer]])
+    }
+  }
+})
+
 test('invalid explicit archive-pointer layouts return no partial plan', () => {
   const prefix = '## 2026-11-30 合成\r\n' + POINTER_MARKER + '\r\n'
   const unavailable = { status: 'unavailable', reason: 'invalid-archive-pointer' }
