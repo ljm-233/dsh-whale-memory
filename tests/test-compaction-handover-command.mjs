@@ -53,6 +53,39 @@ test('read-only result is bounded; newer compaction reads again, durable receipt
  assert.equal((await run(register(),user([...done,...transaction(8,'second')]))).sourceEventSeq,10)
 })
 
+test('zero registered reads do not consume the current compaction',async t=>{
+ const {workspaceRoot,user,run}=fixture(t)
+ const guide=join(workspaceRoot,'guide.md')
+ rmSync(guide)
+ const grant=[id]
+ const handover=createCompactionHandover({
+  enabled:true,sessionIds:()=>grant,workspaceRoot,catalog:[{role:'guide',path:'guide.md'}],
+ })
+ const command=handover.register({register:def=>def})
+ const events=transaction(3,'first'), session=user(events,{header:{}})
+ const status=createCompactionReminder({enabled:()=>true,sessionIds:()=>grant,getSession:()=>session})
+ const missed=await run(command,session)
+ assert.equal(missed.kind,'error')
+ assert.match(missed.text,/找不到；不按同名替代/)
+ assert.equal(Object.hasOwn(missed,'sourceEventSeq'),false)
+ assert.equal(handover.readReceipt(session,5),null)
+ events.push(invocation(6),row(7,'command/done',{commandId:'receipt',...missed}))
+ session.seq=7
+ assert.equal(await status(id),5)
+ writeFileSync(guide,'RESTORED_REGISTERED_GUIDE')
+ const shown=await run(command,session)
+ assert.equal(shown.kind,'success')
+ assert.equal(shown.sourceEventSeq,5)
+ assert.match(shown.text,/RESTORED_REGISTERED_GUIDE/)
+ const receipt=handover.readReceipt(session,5)
+ assert.equal(receipt.revision,1)
+ assert.deepEqual(receipt.files.map(({path,scope,bytes})=>[path,scope,bytes]),[
+  ['guide.md','prefix',Buffer.byteLength('RESTORED_REGISTERED_GUIDE')],
+ ])
+ assert.match((await run(command,session)).text,/本轮已查看/)
+ assert.equal(handover.readReceipt(session,5),receipt)
+})
+
 test('authorization, input and successful owned transaction are required',async t=>{
  const {register,user,run,restrict}=fixture(t)
  const command=register(), events=transaction(3,'first')
