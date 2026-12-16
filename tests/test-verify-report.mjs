@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -34,6 +34,39 @@ async function withServer(handler, check) {
 function reply(res, status, data) {
   res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(data))
 }
+
+test('help and invalid arguments do not read configuration or contact endpoints', async () => {
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
+  const execute = new AsyncFunction('process', 'fetch', 'AbortSignal', 'console', readFileSync(script, 'utf8'))
+  const unknown = 'fixture-argument-do-not-echo'
+  for (const [args, expected] of [[[], 0], [['--help'], 0], [['-h'], 0], [[unknown], 1], [['--help', unknown], 1]]) {
+    const reads = []
+    const requests = []
+    const output = []
+    const env = new Proxy({}, { get: (_, key) => { reads.push(key); return undefined } })
+    const process = { argv: ['node', fileURLToPath(script), ...args], env, exitCode: 0 }
+    const fetch = async url => {
+      const endpoint = new URL(url).pathname.split('/').at(-1)
+      requests.push(endpoint)
+      return { status: 200, headers: { get: () => 'application/json' }, json: async () => success[endpoint] }
+    }
+    const capture = line => output.push(line)
+    await execute(process, fetch, { timeout: () => ({}) }, { log: capture, error: capture })
+    const text = output.join('\n')
+    if (args.length === 0) {
+      assert.deepEqual(reads, ['WHALE_VERIFY_PORT', 'WHALE_VERIFY_COOKIE'])
+      assert.deepEqual(requests, ['status', 'selfcheck', 'mood'])
+      assert.match(text, /运行中的插件已响应/)
+    } else {
+      assert.deepEqual(reads, [], args.join(' '))
+      assert.deepEqual(requests, [], args.join(' '))
+      assert.match(text, /用法：node scripts\/verify-endpoints\.mjs/)
+      assert.equal(text.includes('不支持的参数'), expected === 1)
+      assert.ok(!text.includes(unknown))
+    }
+    assert.equal(process.exitCode, expected)
+  }
+})
 
 test('probes distinguish anonymous from authenticated 401 and keep secrets out of output', async () => {
   await withServer((req, res) => {

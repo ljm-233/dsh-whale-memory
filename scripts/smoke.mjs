@@ -24,6 +24,7 @@ const fakeEnv = () => ({
   HOMEDRIVE: '',
   HOMEPATH: '',
   XDG_CONFIG_HOME: join(fakeHome, '.config'),
+  DSH_HOME: join(fakeHome, '.dsh'),
 })
 mkdirSync(fakeHome, { recursive: true })
 

@@ -13,13 +13,18 @@
  *
  * 退出码：0 一致（没有副本时打 SKIP 也算 0），1 不一致。
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 const here = fileURLToPath(import.meta.url)
 const root = dirname(dirname(here))
+
+/** 本地安装和校验共用的默认 profile；显式 --profile 由各入口优先处理。 */
+export function defaultInstallProfileDir() {
+  return join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'profiles', 'web')
+}
 
 /** 三个本地包：仓库目录 → 装进 node_modules 的名字。 */
 export const PACKAGES = [
@@ -30,6 +35,8 @@ export const PACKAGES = [
 
 /** 安装脚本会复制过去的顶层条目；其余文件不参与比对。 */
 const TOP_FILES = ['client.js', 'cordis.patch.yml', 'package.json', 'README.md', 'LICENSE', 'NOTICE']
+// 主包 package.json 的 main 与根导出约定；不从待校验 manifest 读取任意路径。
+const MAIN_ENTRY = 'lib/index.mjs'
 
 /** Keep developer backup artifacts out of both local installs and comparisons. */
 export const isSourceBackup = name => /\.bak(?:[-.]|$)/iu.test(name)
@@ -77,7 +84,7 @@ const stamp = (p) => {
  * @param {string} [profileDir] profile 目录
  * @returns {{profile:string, ok:boolean, skipped:boolean, reason?:string, packages:Array}}
  */
-export function verifyInstall(profileDir = join(homedir(), '.dsh', 'profiles', 'web'), {withCompanions = false} = {}) {
+export function verifyInstall(profileDir = defaultInstallProfileDir(), {withCompanions = false} = {}) {
   const result = { profile: profileDir, ok: true, skipped: false, packages: [] }
   if (!existsSync(join(profileDir, 'package.json'))) {
     return { ...result, skipped: true, reason: `不是 profile 目录：${profileDir}` }
@@ -95,7 +102,13 @@ export function verifyInstall(profileDir = join(homedir(), '.dsh', 'profiles', '
       continue
     }
 
-    for (const file of sourceFiles(pkg.dir)) {
+    const files = sourceFiles(pkg.dir)
+    if (pkg === PACKAGES[0] && !files.includes(MAIN_ENTRY)) {
+      entry.diffs.push({
+        file: MAIN_ENTRY, kind: 'missing', detail: '源码缺少或无法枚举主包入口', source: '', installed: '',
+      })
+    }
+    for (const file of files) {
       const from = join(pkg.dir, file)
       const to = join(target, file)
       let same = false
@@ -159,6 +172,19 @@ function main(argv) {
   console.log(`\n一致：${report.profile}`)
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+// Older supported Node releases do not expose import.meta.main.
+function isMainFallback(entry) {
+  // In eval/print mode argv[1] can be an argument, not the entry script.
+  if (entry === undefined || entry === '-' || process.execArgv.some(
+    arg => /^(?:-(?:e|p|ep|pe)$|--(?:eval|print)(?:=|$))/u.test(arg),
+  )) return false
+  try {
+    return realpathSync.native(entry) === realpathSync.native(here)
+  } catch {
+    return false
+  }
+}
+
+if (typeof import.meta.main === 'boolean' ? import.meta.main : isMainFallback(process.argv[1])) {
   main(process.argv.slice(2))
 }
