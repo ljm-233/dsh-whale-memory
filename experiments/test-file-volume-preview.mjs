@@ -294,3 +294,48 @@ test('does not archive an unrecognized Setext peer heading with a dated entry', 
   const fenced = Buffer.from('## 2026-11-30 旧事项\n~~~md\n合成标题\n---\n~~~\n## 2026-12-01 新事项')
   assert.equal(previewVolumes(fenced, options).status, 'preview')
 })
+
+test('rejects ambiguous indented peer headings in heading previews', () => {
+  const options = { month: '2026-12', style: 'heading' }
+  const unavailable = { status: 'unavailable', reason: 'unsupported-markdown' }
+  for (const eol of ['\n', '\r\n']) {
+    const old = ['## 2026-11-30 合成旧条目', '旧条目正文', '', ''].join(eol)
+    const current = '## 2026-12-01 合成新条目'
+    for (const indent of [' ', '  ', '   ']) {
+      for (const heading of ['# 合成无日期小节', '## 合成无日期小节', '## 2026-12-01 合成日期段']) {
+        const peer = [indent + heading, '应留在主卷的正文', '', ''].join(eol)
+        assert.deepEqual(previewVolumes(Buffer.from(old + peer + current), options), unavailable)
+      }
+    }
+    const nested = ['- 合成列表', '', '  ## 合成列表内标题', '  列表正文', '', ''].join(eol)
+    assert.deepEqual(previewVolumes(Buffer.from(old + nested + current), options), unavailable)
+  }
+})
+
+test('keeps flush peer headings and does not mistake literal or deeper headings for peers', () => {
+  const options = { month: '2026-12', style: 'heading' }
+  for (const eol of ['\n', '\r\n']) {
+    const old = ['## 2026-11-30 合成旧条目', '', ''].join(eol)
+    const undated = ['## 合成无日期小节', '保留在主卷', '', ''].join(eol)
+    const current = '## 2026-12-01 合成新条目'
+    for (const lines of [
+      ['~~~markdown', '  ## 合成围栏内容', '~~~'],
+      ['    ## 合成缩进代码', '      ## 合成更深的缩进代码'],
+      ['>   ## 合成引用内标题', '> 引用正文'],
+      ['  ### 合成附属标题', '附属正文'],
+    ]) {
+      const prior = old + [...lines, '', ''].join(eol)
+      const result = verify(Buffer.from(prior + undated + current), options, [
+        ['2026-11', prior], ['keep', undated + current],
+      ])
+      assert.deepEqual(result.undatedRanges, [{
+        start: Buffer.byteLength(prior), end: Buffer.byteLength(prior + undated), kind: 'section',
+      }])
+    }
+    const bullet = ['- 2026-11-30 合成旧条目', '  ## 合成列表内标题', '', ''].join(eol)
+    const currentBullet = '- 2026-12-01 合成新条目'
+    verify(Buffer.from(bullet + currentBullet), { ...options, style: 'bullet' }, [
+      ['2026-11', bullet], ['keep', currentBullet],
+    ])
+  }
+})
