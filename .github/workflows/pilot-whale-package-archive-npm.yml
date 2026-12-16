@@ -1,0 +1,306 @@
+name: Whale package archive and npm import (Windows and macOS)
+on:
+  push:
+    branches: [pilot/whale-package-archive-npm-20261216]
+permissions: {}
+jobs:
+  archive-import:
+    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-package-archive-npm-20261216' && github.event_name == 'push' && github.event.created && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: win32
+            arch: x64
+          - runner: macos-15
+            platform: darwin
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # public Node provisioning only
+        with:
+          node-version: '24.24.0'
+          token: ''
+          check-latest: false
+          package-manager-cache: false
+      - name: Pack exact public source, inspect, install offline, and import
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          WHALE_PLATFORM: ${{ matrix.platform }}
+          WHALE_ARCH: ${{ matrix.arch }}
+        run: |
+          # Trusted exact public package only; no publish/tag/upload/host/provider.
+          # Each runner hashes its own archive. Offline npm is not an OS egress control.
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $homeCandidate = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          if (-not [System.IO.Directory]::Exists($homeCandidate)) { throw 'ARCHIVE_RUNNER_TEMP_MISSING' }
+          $root = Join-Path $homeCandidate ('whale-archive-smoke-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $code = 1
+          $proof = $null
+          try {
+              $node = (Get-Command node -CommandType Application).Source
+              $controller = Join-Path $root 'archive-smoke.mjs'
+              $javascript = @'
+          import assert from 'node:assert/strict'
+          import { spawnSync } from 'node:child_process'
+          import { createHash } from 'node:crypto'
+          import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+          import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+          import { pathToFileURL } from 'node:url'
+          import { gunzipSync } from 'node:zlib'
+
+          const CANDIDATE = 'a2b1093afa3fd22d3b6f2baa3a27dc2496d2ee65'
+          const NAME = 'dsh-whale-memory'
+          const VERSION = '0.29.0'
+          const SHAPE = { '.': './lib/index.mjs', './cordis.patch.yml': './cordis.patch.yml', './package.json': './package.json', './client': './client.js' }
+          const sha = bytes => createHash('sha256').update(bytes).digest('hex')
+          const fields = ['dependencies','devDependencies','optionalDependencies','peerDependencies','bundleDependencies','bundledDependencies']
+          const lifecycle = new Set(['prepack','prepare','postpack','prepublish','prepublishonly','publish','postpublish','preinstall','install','postinstall','preprepare','postprepare','dependencies'])
+
+          function GateManifest(pkg) {
+            assert.equal(pkg.name, NAME)
+            assert.equal(pkg.version, VERSION)
+            assert.deepEqual(pkg.exports, SHAPE)
+            assert.equal(pkg.main, 'lib/index.mjs')
+            assert.equal(pkg.bin, undefined)
+            for (const key of fields) assert.equal(Object.keys(pkg[key] ?? {}).length, 0)
+            assert.ok(Object.keys(pkg.scripts ?? {}).every(key => !lifecycle.has(key.toLowerCase())))
+          }
+          function safeMember(path) {
+            const parts = path.split('/')
+            assert.ok(parts.length > 0)
+            for (const part of parts) {
+              assert.match(part, /^[A-Za-z0-9._+-]+$/)
+              assert.ok(part !== '.' && part !== '..' && !part.endsWith('.'))
+              assert.ok(!/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part))
+              assert.ok(!/\.bak(?:[-.]|$)/i.test(part))
+              assert.ok(!/^(?:\.npmrc|\.git|binding\.gyp)$/i.test(part))
+            }
+            return parts
+          }
+
+          export function inspectPlainUstar(tgz) {
+            assert.ok(tgz.length > 0 && tgz.length <= 10_000_000)
+            const data = gunzipSync(tgz, { maxOutputLength: 24_000_000 })
+            const contents = new Map()
+            const folded = new Set()
+            const prefixes = new Map()
+            const octal = part => {
+              const raw = part.toString('latin1').replace(/\0/g, '').trim()
+              assert.match(raw, /^[0-7]+$/)
+              const n = Number.parseInt(raw, 8)
+              assert.ok(Number.isSafeInteger(n))
+              return n
+            }
+            const undecorated = part => {
+              const end = part.indexOf(0)
+              assert.ok(end === -1 || part.subarray(end).every(n => n === 0))
+              const plain = end === -1 ? part : part.subarray(0, end)
+              assert.ok(plain.every(n => n >= 32 && n <= 126))
+              return plain.toString('ascii')
+            }
+            let offset = 0
+            while (offset + 512 <= data.length) {
+              const header = data.subarray(offset, offset + 512)
+              if (header.every(n => n === 0)) break
+              assert.equal(header.subarray(257, 263).toString('latin1'), 'ustar\0')
+              assert.equal(header.subarray(263, 265).toString('ascii'), '00')
+              // npm pack for this package emits regular USTAR files only. Reject all
+              // link/type extensions, PAX overrides, non-ASCII names and special files.
+              assert.equal(header[156], 48)
+              assert.ok(header.subarray(157, 257).every(n => n === 0))
+              const checksum = header.reduce((sum, n, i) => sum + (i >= 148 && i < 156 ? 32 : n), 0)
+              assert.equal(octal(header.subarray(148, 156)), checksum)
+              const prefix = undecorated(header.subarray(345, 500))
+              const name = undecorated(header.subarray(0, 100))
+              const full = prefix ? prefix + '/' + name : name
+              assert.ok(full.startsWith('package/'))
+              const path = full.slice('package/'.length)
+              const parts = safeMember(path)
+              const normalized = path.toLowerCase()
+              assert.ok(!folded.has(normalized) && !prefixes.has(normalized))
+              for (let i = 1; i < parts.length; i++) {
+                const spelling = parts.slice(0, i).join('/')
+                const dir = spelling.toLowerCase()
+                assert.ok(!folded.has(dir))
+                assert.equal(prefixes.get(dir) ?? spelling, spelling)
+                prefixes.set(dir, spelling)
+              }
+              folded.add(normalized)
+              const size = octal(header.subarray(124, 136))
+              const start = offset + 512
+              const end = start + Math.ceil(size / 512) * 512
+              assert.ok(end <= data.length && contents.size < 600)
+              assert.ok(data.subarray(start + size, end).every(n => n === 0))
+              contents.set(path, data.subarray(start, start + size))
+              offset = end
+            }
+            assert.ok(data.length - offset >= 1024 && data.length % 512 === 0)
+            assert.ok(data.subarray(offset).every(n => n === 0))
+            return contents
+          }
+
+          function isUnder(root, candidate) {
+            const delta = relative(root, candidate)
+            return delta !== '' && !isAbsolute(delta) && !/^\.\.(?:[\\/]|$)/.test(delta)
+          }
+
+          function main() {
+            let stage = 'RUNNER'
+            try {
+              assert.equal(process.version, 'v24.24.0')
+              const platform = process.argv[3]
+              const arch = process.argv[4]
+              assert.ok(platform === 'win32' && arch === 'x64' || platform === 'darwin' && arch === 'arm64')
+              assert.equal(process.platform, platform)
+              assert.equal(process.arch, arch)
+              const root = realpathSync(process.argv[2])
+              const home = join(root, 'home')
+              const checkout = join(root, 'source')
+              const packRoot = join(root, 'archives')
+              const installRoot = join(root, 'prefix')
+              const tmp = join(root, 'tmp')
+              const hooks = join(root, 'empty-hooks')
+              const roaming = join(home, 'AppData', 'Roaming')
+              const local = join(home, 'AppData', 'Local')
+              for (const folder of [checkout, packRoot, installRoot, tmp, hooks, roaming, local]) mkdirSync(folder, {recursive:true})
+              const gitConfig = join(root, 'empty-git.conf')
+              const npmUser = join(root, 'empty-user.npmrc')
+              const npmGlobal = join(root, 'empty-global.npmrc')
+              for (const config of [gitConfig, npmUser, npmGlobal]) writeFileSync(config, '', {flag:'wx'})
+              const env = {}
+              for (const key of ['PATH','SystemRoot','windir','ComSpec','PATHEXT']) {
+                const found = Object.keys(process.env).find(item => item.toLowerCase() === key.toLowerCase())
+                if (found !== undefined) env[key] = process.env[found]
+              }
+              Object.assign(env, {
+                HOME:home, USERPROFILE:home, APPDATA:roaming, LOCALAPPDATA:local, TEMP:tmp, TMP:tmp, TMPDIR:tmp,
+                XDG_CONFIG_HOME:join(home,'.config'), XDG_DATA_HOME:join(home,'.data'), XDG_CACHE_HOME:join(home,'.cache'),
+                GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:gitConfig, GIT_TERMINAL_PROMPT:'0',
+                GCM_INTERACTIVE:'never', GIT_LFS_SKIP_SMUDGE:'1',
+                npm_config_userconfig:npmUser, npm_config_globalconfig:npmGlobal,
+                npm_config_cache:join(root,'npm-cache'), npm_config_registry:'http://127.0.0.1:1/',
+                npm_config_offline:'true', npm_config_ignore_scripts:'true', npm_config_audit:'false',
+                npm_config_fund:'false', npm_config_update_notifier:'false',
+              })
+              const run = (file, args, cwd) => {
+                const result = spawnSync(file, args, { cwd, env, encoding:'utf8', windowsHide:true, timeout:75_000, maxBuffer:4_000_000, stdio:['ignore','pipe','pipe'] })
+                assert.ok(!result.error && result.signal === null && result.status === 0)
+                return result.stdout
+              }
+              const git = (args) => run('git', ['-c','credential.helper=','-c','http.followRedirects=false','-c','core.autocrlf=false','-c','core.hooksPath=' + hooks, ...args], checkout)
+
+              stage = 'SOURCE_PIN'
+              git(['init','--template=' + hooks])
+              git(['fetch','--no-recurse-submodules','--no-tags','--depth=1','https://github.com/ljm-233/dsh-whale-memory.git',CANDIDATE])
+              assert.equal(git(['rev-parse','FETCH_HEAD']).trim(), CANDIDATE)
+              const tracked = git(['ls-tree','-r','-z','--full-tree',CANDIDATE]).split('\0').filter(Boolean)
+              assert.ok(tracked.length > 0)
+              for (const line of tracked) {
+                assert.match(line, /^100(?:644|755) blob [a-f0-9]{40}\t/)
+                assert.ok(line.slice(line.indexOf('\t') + 1).split('/').every(leaf => !/^(?:\.npmrc|binding\.gyp)$/i.test(leaf)))
+              }
+              git(['checkout','--detach',CANDIDATE])
+              assert.equal(git(['rev-parse','HEAD']).trim(), CANDIDATE)
+              GateManifest(JSON.parse(readFileSync(join(checkout,'package.json'),'utf8')))
+
+              const node = realpathSync(process.execPath)
+              const npmCli = platform === 'win32'
+                ? join(dirname(node),'node_modules','npm','bin','npm-cli.js')
+                : resolve(dirname(node),'..','lib','node_modules','npm','bin','npm-cli.js')
+              assert.ok(lstatSync(npmCli).isFile())
+              const npm = (args, cwd) => run(node,[npmCli,...args,'--offline','--ignore-scripts','--no-audit','--no-fund'],cwd)
+
+              stage = 'PACK'
+              const [info] = JSON.parse(npm(['pack','--json','--pack-destination',packRoot],checkout))
+              const file = NAME + '-' + VERSION + '.tgz'
+              assert.equal(info.filename, file)
+              assert.deepEqual(readdirSync(packRoot),[file])
+              const tarball = join(packRoot,file)
+
+              stage = 'ARCHIVE'
+              const bytes = readFileSync(tarball)
+              const digest = sha(bytes)
+              const members = inspectPlainUstar(bytes)
+              const archivePkg = members.get('package.json')
+              assert.ok(archivePkg)
+              GateManifest(JSON.parse(archivePkg.toString('utf8')))
+              assert.equal(info.files.length, members.size)
+              assert.equal(new Set(info.files.map(item=>item.path)).size, members.size)
+              for (const {path,size} of info.files) assert.equal(members.get(path)?.length,size)
+              for (const entry of Object.values(SHAPE)) assert.ok(members.has(entry.slice(2)))
+              // Pin the actual #91 script bytes. This is not a PowerShell parser test.
+              const setupName = 'scripts/setup-embed.ps1'
+              const archivedSetup = members.get(setupName)
+              assert.ok(archivedSetup)
+              assert.equal(sha(archivedSetup),'23a9e13fc6bf059f6a45c4a0355a7171489e922a6545aa3efe9de761341d5f62')
+              assert.deepEqual(archivedSetup, readFileSync(join(checkout,setupName)))
+
+              stage = 'OFFLINE_INSTALL'
+              writeFileSync(join(installRoot,'package.json'),'{"private":true}\n',{flag:'wx'})
+              npm(['install','--prefix',installRoot,'--no-package-lock','--omit=dev',tarball],installRoot)
+              assert.equal(sha(readFileSync(tarball)),digest)
+              const installed = join(installRoot,'node_modules',NAME)
+              assert.ok(!lstatSync(installed).isSymbolicLink() && isUnder(installRoot,realpathSync(installed)))
+              for (const [path, want] of members) {
+                const found = join(installed,...path.split('/'))
+                assert.ok(lstatSync(found).isFile() && isUnder(realpathSync(installed),realpathSync(found)))
+                assert.deepEqual(readFileSync(found),want)
+              }
+              assert.ok(!existsSync(join(installed,'node_modules')))
+
+              stage = 'IMPORT'
+              const verify = join(installRoot,'verify-exports.mjs')
+              writeFileSync(verify, [
+                "import assert from 'node:assert/strict'",
+                "import { realpathSync } from 'node:fs'",
+                "import { createRequire } from 'node:module'",
+                'const req = createRequire(import.meta.url)',
+                'const exportsToCheck = ' + JSON.stringify(SHAPE),
+                'const expected = ' + JSON.stringify(Object.fromEntries(Object.entries(SHAPE).map(([key,value])=>[key,realpathSync(join(installed,value))]))),
+                'const name = ' + JSON.stringify(NAME),
+                'for (const key of Object.keys(exportsToCheck)) {',
+                "  const spec = key === '.' ? name : name + key.slice(1)",
+                '  assert.equal(realpathSync(req.resolve(spec)), expected[key])',
+                '}',
+                'const pkg = await import(name)',
+                "assert.equal(typeof pkg.apply, 'function')",
+                "console.log('BARE_PACKAGE_IMPORT_OK')",
+              ].join('\n') + '\n',{flag:'wx'})
+              const out = run(node,['--permission','--allow-fs-read=' + realpathSync(installRoot),verify],installRoot)
+              assert.equal(out.trim(),'BARE_PACKAGE_IMPORT_OK')
+
+              stage = 'DONE'
+              console.log(['ARCHIVE_NPM_IMPORT_OK',platform,arch,CANDIDATE,NAME,VERSION,digest,String(members.size)].join(' '))
+            } catch {
+              console.error('ARCHIVE_NPM_IMPORT_STOP ' + stage)
+              process.exitCode = 1
+            }
+          }
+          if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main()
+          '@
+              [System.IO.File]::WriteAllText($controller, $javascript, [System.Text.UTF8Encoding]::new($false))
+              $stdout = @(& $node $controller $root $env:WHALE_PLATFORM $env:WHALE_ARCH)
+              $childExit = $LASTEXITCODE
+              $prefix = 'ARCHIVE_NPM_IMPORT_OK ' + $env:WHALE_PLATFORM + ' ' + $env:WHALE_ARCH +
+                  ' a2b1093afa3fd22d3b6f2baa3a27dc2496d2ee65 dsh-whale-memory 0.29.0 '
+              $shape = '\A' + [regex]::Escape($prefix) + '[a-f0-9]{64} [1-9][0-9]{0,2}\z'
+              if ($childExit -eq 0 -and $stdout.Count -eq 1 -and $stdout[0] -is [string] -and $stdout[0] -cmatch $shape) {
+                  $proof = $stdout[0]
+                  $code = 0
+              } else {
+                  [Console]::Error.WriteLine('ARCHIVE_NPM_IMPORT_STOP CHILD_PROOF')
+              }
+          } finally {
+              try { [System.IO.Directory]::Delete($root, $true) }
+              catch { [Console]::Error.WriteLine('ARCHIVE_NPM_IMPORT_STOP CLEANUP'); $code = 1 }
+          }
+          if ($code -eq 0) {
+              [Console]::WriteLine($proof)
+              [Console]::WriteLine('ARCHIVE_NPM_IMPORT_CLEANUP_OK')
+          }
+          exit $code
