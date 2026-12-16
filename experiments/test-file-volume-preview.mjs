@@ -198,6 +198,30 @@ test('opted-in archive pointer keeps only its exact terminal footer, preserving 
   }
 })
 
+test('rejects numbered or undated top-level peers in a bullet preview', () => {
+  const options = { ...pointerOptions, style: 'bullet' }
+  const old = '- 2026-11-30 合成旧条目\n'
+  const current = '- 2026-12-01 合成当月条目\n'
+  const pointer = POINTER_MARKER + '\n更早的合成记录见 [示例](synthetic.md)'
+  const unavailable = { status: 'unavailable', reason: 'undated-peer-item' }
+  for (const marker of ['1.', '1)', '-', '+', '*']) {
+    const peer = marker + ' 合成无日期顶格条目\n'
+    const input = Buffer.from(old + '\n' + peer + '\n' + current + pointer)
+    assert.deepEqual(previewVolumes(input, options), unavailable, marker)
+  }
+
+  const datedPeer = '1. 2026-11-30 合成顶格编号事项\n'
+  assert.deepEqual(previewVolumes(Buffer.from(old + '\n' + datedPeer + '\n' + current + pointer), options),
+    unavailable, 'a date does not turn a numbered peer into a supported date format')
+
+  const oldWithNested = old + '  1. 合成附注\n'
+  const input = Buffer.from(oldWithNested + current + pointer)
+  const result = verify(input, options, [['2026-11', oldWithNested], ['keep', current + pointer]])
+  assert.deepEqual(result.undatedRanges, [{
+    start: Buffer.byteLength(oldWithNested + current), end: input.length, kind: 'archive-pointer',
+  }])
+})
+
 test('keeps every byte when LF and CRLF share a document with a terminal archive pointer', () => {
   const preamble = '# 合成🫧账本\r\n'
   const old = '## 2026-11-30 合成旧事项\n这条写到 2026-12-01 凌晨\r\n'
