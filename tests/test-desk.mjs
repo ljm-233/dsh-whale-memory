@@ -181,5 +181,60 @@ check('约读得到', readPromises(dir).includes('不自动删除'))
 }
 
 rmSync(dir, { recursive: true, force: true })
+
+// 8) Wall-clock correction past midnight: no real clock changes, files, or database.
+{
+  let space = 'default'
+  const cfg = {
+    nightEnabled: () => true, nightHour: () => 0, nightMinute: () => 0, activeSpace: () => space,
+  }
+  const firstDay = new Date(2026, 11, 16, 23, 58)
+  const secondDay = new Date(2026, 11, 17, 0, 8)
+  const thirdDay = new Date(2026, 11, 18, 0, 8)
+  const firstKey = localDayKey(firstDay), secondKey = localDayKey(secondDay), thirdKey = localDayKey(thirdDay)
+  const fakeScheduler = (fail = () => true) => {
+    const attempted = [], reports = []
+    const tick = createNightlyTick({
+      cfg, dayKeyOf: localDayKey, log: (_message, result) => reports.push(result),
+      nightly: {
+        run({ at }) {
+          const day = localDayKey(at)
+          attempted.push(day)
+          return fail(day) ? { ok: false, reason: 'backup-failed' } : { ok: true }
+        },
+      },
+    })
+    return { tick, attempted, reports }
+  }
+
+  const corrected = fakeScheduler(day => day !== thirdKey)
+  corrected.tick(firstDay)
+  corrected.tick(secondDay)
+  space = 'other'
+  corrected.tick(new Date(2026, 11, 16, 23, 59))
+  corrected.tick(new Date(2026, 11, 17, 0, 9))
+  check('相邻日期来回跳转不重复尝试或报告已失败的库备份',
+    corrected.attempted.join(',') === [firstKey, secondKey].join(',') && corrected.reports.length === 2)
+  const reportsBeforeNewDay = corrected.reports.length
+  corrected.tick(thirdDay)
+  corrected.tick(thirdDay)
+  check('跨日拨钟不影响新的日期正常完成',
+    corrected.attempted.filter(day => day === thirdKey).length === 1 && corrected.reports.length === reportsBeforeNewDay)
+
+  const bounded = fakeScheduler()
+  bounded.tick(firstDay)
+  bounded.tick(secondDay)
+  bounded.tick(thirdDay)
+  bounded.tick(secondDay)
+  bounded.tick(firstDay)
+  bounded.tick(firstDay)
+  check('只保留两个已失败日期；超出窗口不承诺防重试',
+    bounded.attempted.join(',') === [firstKey, secondKey, thirdKey, firstKey].join(','))
+
+  const restarted = fakeScheduler()
+  restarted.tick(firstDay)
+  check('重启调度器不继承备份失败屏障', restarted.attempted.join(',') === firstKey)
+}
+
 console.log(`\n${pass} 通过，${fail} 失败`)
 if (fail > 0) process.exit(1)
