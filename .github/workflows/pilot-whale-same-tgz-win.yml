@@ -1,0 +1,640 @@
+name: One exact public archive on isolated Windows
+on:
+  push:
+    branches: [pilot/whale-same-tgz-win-v1-20261217]
+permissions: {}
+jobs:
+  canonical:
+    if: &one_create >-
+      github.repository == 'ljm-233/dsh-whale-memory' &&
+      github.ref == 'refs/heads/pilot/whale-same-tgz-win-v1-20261217' && github.event_name == 'push' &&
+      github.event.created == true && github.event.deleted == false &&
+      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.sha == github.event.after && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # Node distribution only
+        with: &node_pin
+          node-version: '24.24.0'
+          token: ''
+          check-latest: false
+          package-manager-cache: false
+      - id: own
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          base="$(realpath -e -- "$RUNNER_TEMP")"
+          [[ "$base" == "$RUNNER_TEMP" && -d "$base" && "$base" =~ ^/[0-9A-Za-z._/-]+$ ]]
+          root="$(mktemp -d -- "$base/whale-canonical.XXXXXXXX")"
+          printf '%s' "whale-same-tgz-owned" > "$root/.owner"
+          printf 'root=%s\n' "$root" >> "$GITHUB_OUTPUT"
+      - id: pack
+        shell: bash
+        env:
+          ROOT: ${{ steps.own.outputs.root }}
+          WHALE_CONTROLLER: &controller |-
+            import assert from 'node:assert/strict'
+            import { spawnSync } from 'node:child_process'
+            import { createHash } from 'node:crypto'
+            import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+            import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+            import { pathToFileURL } from 'node:url'
+            import { gunzipSync } from 'node:zlib'
+
+            const CANDIDATE = '0fe8c6da24de0776aa1ff0519fa31510052f6e55'
+            const ARCHIVE_SHA256 = 'a364fcb303d0008d41c0bf1e1512716c0d972b4a666c81ee09af469af73bfa07'
+            const ARCHIVE_SIZE = 499012
+            const ARCHIVE_MEMBERS = 142
+            const NAME = 'dsh-whale-memory'
+            const VERSION = '0.29.0'
+            const SHAPE = { '.': './lib/index.mjs', './cordis.patch.yml': './cordis.patch.yml', './package.json': './package.json', './client': './client.js' }
+            const sha = bytes => createHash('sha256').update(bytes).digest('hex')
+            const fields = ['dependencies','devDependencies','optionalDependencies','peerDependencies','bundleDependencies','bundledDependencies']
+            const lifecycle = new Set(['prepack','prepare','postpack','prepublish','prepublishonly','publish','postpublish','preinstall','install','postinstall','preprepare','postprepare','dependencies'])
+
+            function GateManifest(pkg) {
+              assert.equal(pkg.name, NAME)
+              assert.equal(pkg.version, VERSION)
+              assert.deepEqual(pkg.exports, SHAPE)
+              assert.equal(pkg.main, 'lib/index.mjs')
+              assert.equal(pkg.bin, undefined)
+              for (const key of fields) assert.equal(Object.keys(pkg[key] ?? {}).length, 0)
+              assert.ok(Object.keys(pkg.scripts ?? {}).every(key => !lifecycle.has(key.toLowerCase())))
+            }
+            function safeMember(path) {
+              const parts = path.split('/')
+              assert.ok(parts.length > 0)
+              for (const part of parts) {
+                assert.match(part, /^[A-Za-z0-9._+-]+$/)
+                assert.ok(part !== '.' && part !== '..' && !part.endsWith('.'))
+                assert.ok(!/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part))
+                assert.ok(!/\.bak(?:[-.]|$)/i.test(part))
+                assert.ok(!/^(?:\.npmrc|\.git|binding\.gyp)$/i.test(part))
+              }
+              return parts
+            }
+
+            export function inspectPlainUstar(tgz) {
+              assert.ok(tgz.length > 0 && tgz.length <= 10_000_000)
+              const data = gunzipSync(tgz, { maxOutputLength: 24_000_000 })
+              const contents = new Map()
+              const folded = new Set()
+              const prefixes = new Map()
+              const octal = part => {
+                const raw = part.toString('latin1').replace(/\0/g, '').trim()
+                assert.match(raw, /^[0-7]+$/)
+                const n = Number.parseInt(raw, 8)
+                assert.ok(Number.isSafeInteger(n))
+                return n
+              }
+              const undecorated = part => {
+                const end = part.indexOf(0)
+                assert.ok(end === -1 || part.subarray(end).every(n => n === 0))
+                const plain = end === -1 ? part : part.subarray(0, end)
+                assert.ok(plain.every(n => n >= 32 && n <= 126))
+                return plain.toString('ascii')
+              }
+              let offset = 0
+              while (offset + 512 <= data.length) {
+                const header = data.subarray(offset, offset + 512)
+                if (header.every(n => n === 0)) break
+                assert.equal(header.subarray(257, 263).toString('latin1'), 'ustar\0')
+                assert.equal(header.subarray(263, 265).toString('ascii'), '00')
+                // npm pack for this package emits regular USTAR files only. Reject all
+                // link/type extensions, PAX overrides, non-ASCII names and special files.
+                assert.equal(header[156], 48)
+                assert.ok(header.subarray(157, 257).every(n => n === 0))
+                const checksum = header.reduce((sum, n, i) => sum + (i >= 148 && i < 156 ? 32 : n), 0)
+                assert.equal(octal(header.subarray(148, 156)), checksum)
+                const prefix = undecorated(header.subarray(345, 500))
+                const name = undecorated(header.subarray(0, 100))
+                const full = prefix ? prefix + '/' + name : name
+                assert.ok(full.startsWith('package/'))
+                const path = full.slice('package/'.length)
+                const parts = safeMember(path)
+                const normalized = path.toLowerCase()
+                assert.ok(!folded.has(normalized) && !prefixes.has(normalized))
+                for (let i = 1; i < parts.length; i++) {
+                  const spelling = parts.slice(0, i).join('/')
+                  const dir = spelling.toLowerCase()
+                  assert.ok(!folded.has(dir))
+                  assert.equal(prefixes.get(dir) ?? spelling, spelling)
+                  prefixes.set(dir, spelling)
+                }
+                folded.add(normalized)
+                const size = octal(header.subarray(124, 136))
+                const start = offset + 512
+                const end = start + Math.ceil(size / 512) * 512
+                assert.ok(end <= data.length && contents.size < 600)
+                assert.ok(data.subarray(start + size, end).every(n => n === 0))
+                contents.set(path, data.subarray(start, start + size))
+                offset = end
+              }
+              assert.ok(data.length - offset >= 1024 && data.length % 512 === 0)
+              assert.ok(data.subarray(offset).every(n => n === 0))
+              return contents
+            }
+
+            function isUnder(root, candidate) {
+              const delta = relative(root, candidate)
+              return delta !== '' && !isAbsolute(delta) && !/^\.\.(?:[\\/]|$)/.test(delta)
+            }
+
+            function main() {
+              let stage = 'RUNNER'
+              try {
+                assert.equal(process.version, 'v24.24.0')
+                const mode = process.argv[3]
+                const platform = process.platform
+                const arch = process.arch
+                assert.ok((mode === 'pack' && platform === 'linux' && arch === 'x64') ||
+                  (mode === 'receive' && platform === 'win32' && arch === 'x64'))
+                const root = realpathSync(process.argv[2])
+                const home = join(root, 'home')
+                const checkout = join(root, 'source')
+                const packRoot = join(root, 'archives')
+                const installRoot = join(root, 'prefix')
+                const tmp = join(root, 'tmp')
+                const hooks = join(root, 'empty-hooks')
+                const roaming = join(home, 'AppData', 'Roaming')
+                const local = join(home, 'AppData', 'Local')
+                const folders = mode === 'pack' ? [checkout, packRoot, hooks] : [installRoot]
+                for (const folder of [...folders, tmp, roaming, local]) mkdirSync(folder, {recursive:true})
+                const gitConfig = join(root, 'empty-git.conf')
+                const npmUser = join(root, 'empty-user.npmrc')
+                const npmGlobal = join(root, 'empty-global.npmrc')
+                for (const config of [gitConfig, npmUser, npmGlobal]) writeFileSync(config, '', {flag:'wx'})
+                const env = {}
+                for (const key of ['PATH','SystemRoot','windir','ComSpec','PATHEXT']) {
+                  const found = Object.keys(process.env).find(item => item.toLowerCase() === key.toLowerCase())
+                  if (found !== undefined) env[key] = process.env[found]
+                }
+                Object.assign(env, {
+                  HOME:home, USERPROFILE:home, APPDATA:roaming, LOCALAPPDATA:local, TEMP:tmp, TMP:tmp, TMPDIR:tmp,
+                  XDG_CONFIG_HOME:join(home,'.config'), XDG_DATA_HOME:join(home,'.data'), XDG_CACHE_HOME:join(home,'.cache'),
+                  GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:gitConfig, GIT_TERMINAL_PROMPT:'0',
+                  GCM_INTERACTIVE:'never', GIT_LFS_SKIP_SMUDGE:'1',
+                  npm_config_userconfig:npmUser, npm_config_globalconfig:npmGlobal,
+                  npm_config_cache:join(root,'npm-cache'), npm_config_registry:'http://127.0.0.1:1/',
+                  npm_config_offline:'true', npm_config_ignore_scripts:'true', npm_config_audit:'false',
+                  npm_config_fund:'false', npm_config_update_notifier:'false',
+                })
+                const run = (file, args, cwd) => {
+                  const result = spawnSync(file, args, { cwd, env, encoding:'utf8', windowsHide:true, timeout:75_000, maxBuffer:4_000_000, stdio:['ignore','pipe','pipe'] })
+                  assert.ok(!result.error && result.signal === null && result.status === 0)
+                  return result.stdout
+                }
+                const node = realpathSync(process.execPath)
+                const npmCli = platform === 'win32'
+                  ? join(dirname(node),'node_modules','npm','bin','npm-cli.js')
+                  : resolve(dirname(node),'..','lib','node_modules','npm','bin','npm-cli.js')
+                stage = 'NPM_PIN'
+                const npmStat = lstatSync(npmCli)
+                assert.ok(npmStat.isFile() && !npmStat.isSymbolicLink())
+                assert.ok(isUnder(dirname(dirname(node)),realpathSync(npmCli)))
+                const npm = (args, cwd) => run(node,[npmCli,...args,'--offline','--ignore-scripts','--no-audit','--no-fund'],cwd)
+
+                assert.equal(npm(['--version'],root).trim(), '11.21.3')
+                const file = NAME + '-' + VERSION + '.tgz'
+                const tarball = join(packRoot,file)
+                let info
+                if (mode === 'pack') {
+                  const git = (args) => run('git', ['-c','credential.helper=','-c','http.followRedirects=false','-c','core.autocrlf=false','-c','core.hooksPath=' + hooks, ...args], checkout)
+
+                  stage = 'SOURCE_PIN'
+                  git(['init','--template=' + hooks])
+                  git(['fetch','--no-recurse-submodules','--no-tags','--depth=1','https://github.com/ljm-233/dsh-whale-memory.git',CANDIDATE])
+                  assert.equal(git(['rev-parse','FETCH_HEAD']).trim(), CANDIDATE)
+                  const tracked = git(['ls-tree','-r','-z','--full-tree',CANDIDATE]).split('\0').filter(Boolean)
+                  assert.ok(tracked.length > 0)
+                  for (const line of tracked) {
+                    assert.match(line, /^100(?:644|755) blob [a-f0-9]{40}\t/)
+                    assert.ok(line.slice(line.indexOf('\t') + 1).split('/').every(leaf => !/^(?:\.npmrc|binding\.gyp)$/i.test(leaf)))
+                  }
+                  git(['checkout','--detach',CANDIDATE])
+                  assert.equal(git(['rev-parse','HEAD']).trim(), CANDIDATE)
+                  GateManifest(JSON.parse(readFileSync(join(checkout,'package.json'),'utf8')))
+
+                  stage = 'PACK'
+                  const list = JSON.parse(npm(['pack','--json','--pack-destination',packRoot],checkout))
+                  assert.ok(Array.isArray(list) && list.length === 1)
+                  info = list[0]
+                  assert.equal(info.filename,file)
+                }
+                stage = 'ARCHIVE_IDENTITY'
+                assert.deepEqual(readdirSync(packRoot),[file])
+                const leaf = lstatSync(tarball)
+                assert.ok(leaf.isFile() && !leaf.isSymbolicLink() && leaf.nlink === 1)
+                assert.equal(leaf.size,ARCHIVE_SIZE)
+                const bytes = readFileSync(tarball)
+                assert.equal(bytes.length,ARCHIVE_SIZE)
+                const digest = sha(bytes)
+                assert.equal(digest,ARCHIVE_SHA256)
+
+                stage = 'ARCHIVE'
+                const members = inspectPlainUstar(bytes)
+                assert.equal(members.size,ARCHIVE_MEMBERS)
+                const archivePkg = members.get('package.json')
+                assert.ok(archivePkg)
+                GateManifest(JSON.parse(archivePkg.toString('utf8')))
+                for (const entry of Object.values(SHAPE)) assert.ok(members.has(entry.slice(2)))
+                const setupName = 'scripts/setup-embed.ps1'
+                const archivedSetup = members.get(setupName)
+                assert.ok(archivedSetup)
+                assert.equal(sha(archivedSetup),'23a9e13fc6bf059f6a45c4a0355a7171489e922a6545aa3efe9de761341d5f62')
+                if (mode === 'pack') {
+                  assert.equal(info.files.length,members.size)
+                  assert.equal(new Set(info.files.map(item=>item.path)).size,members.size)
+                  for (const {path,size} of info.files) assert.equal(members.get(path)?.length,size)
+                  assert.deepEqual(archivedSetup,readFileSync(join(checkout,setupName)))
+                  console.log(['SAME_TGZ_CANONICAL_OK',CANDIDATE,digest,String(ARCHIVE_SIZE),String(members.size)].join(' '))
+                  return
+                }
+
+                stage = 'OFFLINE_INSTALL'
+                writeFileSync(join(installRoot,'package.json'),'{"private":true}\n',{flag:'wx'})
+                npm(['install','--prefix',installRoot,'--no-package-lock','--omit=dev',tarball],installRoot)
+                assert.equal(sha(readFileSync(tarball)),digest)
+                const installed = join(installRoot,'node_modules',NAME)
+                assert.ok(!lstatSync(installed).isSymbolicLink() && isUnder(installRoot,realpathSync(installed)))
+                for (const [path, want] of members) {
+                  const found = join(installed,...path.split('/'))
+                  assert.ok(lstatSync(found).isFile() && isUnder(realpathSync(installed),realpathSync(found)))
+                  assert.deepEqual(readFileSync(found),want)
+                }
+                assert.ok(!existsSync(join(installed,'node_modules')))
+
+                stage = 'IMPORT'
+                const verify = join(installRoot,'verify-exports.mjs')
+                writeFileSync(verify, [
+                  "import assert from 'node:assert/strict'",
+                  "import { realpathSync } from 'node:fs'",
+                  "import { createRequire } from 'node:module'",
+                  'const req = createRequire(import.meta.url)',
+                  'const exportsToCheck = ' + JSON.stringify(SHAPE),
+                  'const expected = ' + JSON.stringify(Object.fromEntries(Object.entries(SHAPE).map(([key,value])=>[key,realpathSync(join(installed,value))]))),
+                  'const name = ' + JSON.stringify(NAME),
+                  'for (const key of Object.keys(exportsToCheck)) {',
+                  "  const spec = key === '.' ? name : name + key.slice(1)",
+                  '  assert.equal(realpathSync(req.resolve(spec)), expected[key])',
+                  '}',
+                  'const pkg = await import(name)',
+                  "assert.equal(typeof pkg.apply, 'function')",
+                  "console.log('BARE_PACKAGE_IMPORT_OK')",
+                ].join('\n') + '\n',{flag:'wx'})
+                const out = run(node,['--permission','--allow-fs-read=' + realpathSync(installRoot),verify],installRoot)
+                assert.equal(out.trim(),'BARE_PACKAGE_IMPORT_OK')
+
+                stage = 'DONE'
+                console.log(['SAME_TGZ_WINDOWS_IMPORT_OK',platform,arch,CANDIDATE,NAME,VERSION,digest,String(ARCHIVE_SIZE),String(members.size)].join(' '))
+              } catch {
+                console.error('SAME_TGZ_STOP ' + stage)
+                process.exitCode = 1
+              }
+            }
+            if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main()
+        run: |
+          set -euo pipefail
+          [[ "$ROOT" == "$RUNNER_TEMP"/whale-canonical.* && -d "$ROOT" && ! -L "$ROOT" ]]
+          printf '%s' "$WHALE_CONTROLLER" > "$ROOT/archive-smoke.mjs"
+          (
+            cd -- "$ROOT"
+            printf '%s  %s\n' '1938d30a8f6a08646254cd5fe07e70f90939f7d1944ab22055a72f2247573b54' 'archive-smoke.mjs' | sha256sum --check --status
+          )
+          if proof="$(node "$ROOT/archive-smoke.mjs" "$ROOT" pack 2>"$ROOT/controller-stderr.txt")"; then
+            expected='SAME_TGZ_CANONICAL_OK 0fe8c6da24de0776aa1ff0519fa31510052f6e55 a364fcb303d0008d41c0bf1e1512716c0d972b4a666c81ee09af469af73bfa07 499012 142'
+            [[ "$proof" == "$expected" ]]
+            printf '%s\n' "$proof"
+            printf 'file=%s/archives/dsh-whale-memory-0.29.0.tgz\n' "$ROOT" >> "$GITHUB_OUTPUT"
+          else
+            failed="$(cat -- "$ROOT/controller-stderr.txt")"
+            if [[ "$failed" =~ ^SAME_TGZ\ STOP\ (RUNNER|NPM_PIN|SOURCE_PIN|PACK|ARCHIVE_IDENTITY|ARCHIVE)$ ]]; then
+              printf '%s\n' "$failed" >&2
+            else
+              printf '%s\n' 'SAME_TGZ_STOP LINUX_CHILD_PROOF' >&2
+            fi
+            exit 1
+          fi
+      - id: upload
+        if: ${{ success() && steps.pack.outcome == 'success' && steps.pack.outputs.file != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.pack.outputs.file }}
+          archive: false       # exact raw .tgz; artifact name is the filename
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: false
+      - name: Confirm producer scratch gone
+        if: ${{ always() && steps.own.outputs.root != '' }}
+        shell: bash
+        env:
+          ROOT: ${{ steps.own.outputs.root }}
+        run: |
+          set -euo pipefail
+          base="$(realpath -e -- "$RUNNER_TEMP")"
+          [[ "$base" == "$RUNNER_TEMP" && "$ROOT" == "$base/"* && -d "$ROOT" && ! -L "$ROOT" ]]
+          leaf="$(basename -- "$ROOT")"
+          [[ "$ROOT" == "$base/$leaf" && "$leaf" =~ ^whale-canonical\.[0-9A-Za-z]{8}$ ]]
+          [[ -f "$ROOT/.owner" && ! -L "$ROOT/.owner" && "$(cat -- "$ROOT/.owner")" == whale-same-tgz-owned ]]
+          rm -rf --one-file-system -- "$ROOT"
+          [[ ! -e "$ROOT" && ! -L "$ROOT" ]]
+          printf '%s\n' 'SAME_TGZ_LINUX_CLEANUP_OK'
+  windows:
+    if: *one_create
+    needs: canonical
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # Node distribution only
+        with: *node_pin
+      - id: own
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          PACK_ARTIFACT_ID: ${{ needs.canonical.outputs.artifact_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+              if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'scope' }
+              if ($env:PACK_ARTIFACT_ID -cnotmatch '\A[1-9][0-9]{0,15}\z' -or [UInt64]::Parse($env:PACK_ARTIFACT_ID) -gt 9007199254740991) { throw 'artifact-id' }
+              $base = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP)
+              for ($here = [System.IO.DirectoryInfo]::new($base); $null -ne $here; $here = $here.Parent) {
+                  if (-not $here.Exists -or ($here.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { throw 'unsafe-runner-temp' }
+              }
+              $nonce = [guid]::NewGuid().ToString('N')
+              $root = Join-Path $base ('whale-archive-smoke-' + $nonce)
+              New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+              $stream = [System.IO.File]::Open((Join-Path $root '.whale-archive-owner'), [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+              try { [byte[]]$bytes = [System.Text.Encoding]::ASCII.GetBytes($nonce); $stream.Write($bytes,0,$bytes.Length) }
+              finally { $stream.Dispose() }
+              ('nonce=' + $nonce) >> $env:GITHUB_OUTPUT
+              New-Item -ItemType Directory -Path (Join-Path $root 'archives') -ErrorAction Stop | Out-Null
+              ('inbox=' + (Join-Path $root 'archives')) >> $env:GITHUB_OUTPUT
+          } catch {
+              [Console]::Error.WriteLine('SAME_TGZ_STOP WIN_STAGE')
+              exit 1
+          }
+      - id: transfer
+        if: ${{ success() && steps.own.outputs.inbox != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2, same run only
+        with:
+          artifact-ids: ${{ needs.canonical.outputs.artifact_id }}
+          path: ${{ steps.own.outputs.inbox }}
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Verify, install offline, import with no apply, and confirm owned cleanup
+        if: ${{ always() && steps.own.outputs.nonce != '' }}
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          WHALE_NONCE: ${{ steps.own.outputs.nonce }}
+          WHALE_DOWNLOAD: ${{ steps.transfer.outcome }}
+          WHALE_CONTROLLER: *controller
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          function Assert-PlainRunnerDirectory([string]$Path) {
+              for ($here = [System.IO.DirectoryInfo]::new($Path); $null -ne $here; $here = $here.Parent) {
+                  if (-not $here.Exists -or ($here.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                      throw 'cleanup-unsafe-directory'
+                  }
+              }
+          }
+
+          function Assert-InOwnedRoot([string]$Path, [string]$Root) {
+              $relative = [System.IO.Path]::GetRelativePath($Root, $Path)
+              if ($relative -ceq '.' -or $relative -match '^\.\.(?:[\\/]|$)' -or
+                  [System.IO.Path]::IsPathRooted($relative)) { throw 'cleanup-outside-owned-root' }
+          }
+
+          function Get-PlainOwnedItem([string]$Path, [string]$Root, [bool]$IsDirectory) {
+              Assert-InOwnedRoot $Path $Root
+              Assert-PlainRunnerDirectory ([System.IO.Path]::GetDirectoryName($Path))
+              $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+              if (-not $item.Exists -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                  throw 'cleanup-unsupported-item'
+              }
+              if ($IsDirectory) {
+                  if ($item -isnot [System.IO.DirectoryInfo]) { throw 'cleanup-not-directory' }
+              } else {
+                  if ($item -isnot [System.IO.FileInfo] -or -not [OwnedSmokeFile]::IsPlainSingleLink($Path)) {
+                      throw 'cleanup-not-single-link-file'
+                  }
+              }
+              return $item
+          }
+
+          function Remove-PlainOwnedItem([string]$Path, [string]$Root, [bool]$IsDirectory) {
+              for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                  try {
+                      $item = Get-PlainOwnedItem $Path $Root $IsDirectory
+                      $attributes = $item.Attributes
+                      if ($attributes -band [System.IO.FileAttributes]::ReadOnly) {
+                          # Only a checked, owned entry; don't alter ACLs or other attributes.
+                          $cleared = $attributes -band (-bnot [int][System.IO.FileAttributes]::ReadOnly)
+                          if ($cleared -eq 0) { $cleared = [System.IO.FileAttributes]::Normal }
+                          [System.IO.File]::SetAttributes($Path, [System.IO.FileAttributes]$cleared)
+                      }
+                      if ($IsDirectory) { [System.IO.Directory]::Delete($Path, $false) }
+                      else { [System.IO.File]::Delete($Path) }
+                      return
+                  } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+                      if ($attempt -eq 2) { throw }
+                      Start-Sleep -Milliseconds 250
+                  }
+              }
+              throw 'cleanup-removal-unconfirmed'
+          }
+
+          $nonce = $env:WHALE_NONCE
+          try {
+              if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+                  $nonce -cnotmatch '\A[0-9a-f]{32}\z') { throw 'scope' }
+              $homeCandidate = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP)
+              Assert-PlainRunnerDirectory $homeCandidate
+              $root = Join-Path $homeCandidate ('whale-archive-smoke-' + $nonce)
+              Assert-PlainRunnerDirectory $root
+              $ownership = Join-Path $root '.whale-archive-owner'
+              Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using Microsoft.Win32.SafeHandles;
+
+          public static class OwnedSmokeFile {
+              [StructLayout(LayoutKind.Sequential)]
+              struct FileInfo {
+                  public uint Attributes;
+                  public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+                  public System.Runtime.InteropServices.ComTypes.FILETIME AccessTime;
+                  public System.Runtime.InteropServices.ComTypes.FILETIME WriteTime;
+                  public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+              }
+              [DllImport("kernel32.dll", EntryPoint="CreateFileW", ExactSpelling=true, CharSet=CharSet.Unicode, SetLastError=true)]
+              static extern SafeFileHandle Open(string path, uint access, uint share, IntPtr security, uint open, uint flags, IntPtr template);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInfo info);
+
+              public static bool IsPlainSingleLink(string path) {
+                  // FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+                  // No content read or writable handle; do not follow a file reparse point.
+                  using (var handle = Open(path, 0x80, 7, IntPtr.Zero, 3, 0x200000, IntPtr.Zero)) {
+                      FileInfo info;
+                      return !handle.IsInvalid && GetFileInformationByHandle(handle, out info)
+                          && (info.Attributes & 0x410) == 0 && info.NumberOfLinks == 1;
+                  }
+              }
+          }
+          '@
+              $marker = Get-PlainOwnedItem $ownership $root $false
+              if ($marker.Length -ne $nonce.Length -or [System.IO.File]::ReadAllText($ownership) -cne $nonce) {
+                  throw 'unowned-root'
+              }
+          } catch {
+              [Console]::Error.WriteLine('SAME_TGZ_STOP WIN_OWNERSHIP')
+              exit 1
+          }
+          $code = 1
+          $proof = $null
+          $cleanupOk = $false
+          $wrapperStage = 'DOWNLOAD'
+          try {
+              if ($env:WHALE_DOWNLOAD -cne 'success') { throw 'incomplete-download' }
+              $wrapperStage = 'ARCHIVE_IDENTITY'
+              $inbox = Join-Path $root 'archives'
+              Assert-PlainRunnerDirectory $inbox
+              [string[]]$entries = [System.IO.Directory]::GetFileSystemEntries($inbox)
+              if ($entries.Length -ne 1) { throw 'download-shape' }
+              $wireFile = $entries[0]
+              $wireName = [System.IO.Path]::GetFileName($wireFile)
+              $packageName = 'dsh-whale-memory-0.29.0.tgz'
+              if ($wireName -cnotin @($packageName, 'artifact') -or $wireFile -cne (Join-Path $inbox $wireName)) {
+                  throw 'download-shape'
+              }
+              $expectedLength = 499012
+              $expectedDigest = 'a364fcb303d0008d41c0bf1e1512716c0d972b4a666c81ee09af469af73bfa07'
+              $inputFile = Get-PlainOwnedItem $wireFile $root $false
+              if ($inputFile.Length -ne $expectedLength -or (Get-FileHash -LiteralPath $wireFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedDigest) {
+                  throw 'download-hash'
+              }
+              # The pinned downloader can fall back to this literal name without Content-Disposition.
+              # Move only the proven same bytes in this owned directory, never overwrite a target.
+              if ($wireName -ceq 'artifact') {
+                  $file = Join-Path $inbox $packageName
+                  [System.IO.File]::Move($wireFile, $file)
+                  $moved = Get-PlainOwnedItem $file $root $false
+                  if ($moved.Length -ne $expectedLength -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedDigest) {
+                      throw 'renamed-download-hash'
+                  }
+              }
+              [Console]::WriteLine('SAME_TGZ_WINDOWS_RECEIVED_OK 0fe8c6da24de0776aa1ff0519fa31510052f6e55 a364fcb303d0008d41c0bf1e1512716c0d972b4a666c81ee09af469af73bfa07 499012')
+              $wrapperStage = 'NODE_PIN'
+              # setup-node prepends its pinned executable. Select the first PATH result;
+              # later results are usually stock Node and are never a fallback.
+              $applications = @(Get-Command -Name node -CommandType Application -ErrorAction Stop)
+              if ($applications.Count -lt 1) { throw 'SAME_TGZ_STOP NODE_PIN' }
+              $nodeSource = $applications[0].Source
+              if ($nodeSource -isnot [string] -or [string]::IsNullOrWhiteSpace($nodeSource) -or
+                  -not [System.IO.Path]::IsPathFullyQualified($nodeSource)) {
+                  throw 'SAME_TGZ_STOP NODE_PIN'
+              }
+              $nodeFile = Get-Item -LiteralPath $nodeSource -Force -ErrorAction Stop
+              $nodeLeaf = 'node.exe'
+              if ($nodeFile -isnot [System.IO.FileInfo] -or -not $nodeFile.Exists -or $nodeFile.Name -cne $nodeLeaf -or
+                  ($nodeFile.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                  throw 'SAME_TGZ_STOP NODE_PIN'
+              }
+              $node = $nodeFile.FullName
+              $nodePin = @(& $node '-e' 'console.log(process.platform + " " + process.arch + " " + process.version)' 2>$null)
+              $nodeExit = $LASTEXITCODE
+              if ($nodeExit -ne 0 -or $nodePin.Count -ne 1 -or $nodePin[0] -cne 'win32 x64 v24.24.0') {
+                  throw 'SAME_TGZ_STOP NODE_PIN'
+              }
+              $wrapperStage = 'CONTROLLER_PIN'
+              $controller = Join-Path $root 'archive-smoke.mjs'
+              $js = $env:WHALE_CONTROLLER.Replace(([string][char]13 + [char]10), [string][char]10)
+              [System.IO.File]::WriteAllText($controller, $js, [System.Text.UTF8Encoding]::new($false))
+              if ((Get-FileHash -LiteralPath $controller -Algorithm SHA256).Hash.ToLowerInvariant() -cne '1938d30a8f6a08646254cd5fe07e70f90939f7d1944ab22055a72f2247573b54') { throw 'controller-pin' }
+              $wrapperStage = 'CHILD_PROOF'
+              $childStderr = Join-Path $root 'controller-stderr.txt'
+              $stdout = @(& $node $controller $root receive 2>$childStderr)
+              $childExit = $LASTEXITCODE
+              $expected = 'SAME_TGZ_WINDOWS_IMPORT_OK win32 x64 0fe8c6da24de0776aa1ff0519fa31510052f6e55 dsh-whale-memory 0.29.0 a364fcb303d0008d41c0bf1e1512716c0d972b4a666c81ee09af469af73bfa07 499012 142'
+              if ($childExit -ne 0 -or $stdout.Count -ne 1 -or $stdout[0] -cne $expected) {
+                  $lastStage = @(Get-Content -LiteralPath $childStderr -TotalCount 2 -ErrorAction Stop)
+                  if ($lastStage.Count -eq 1 -and $lastStage[0] -cmatch '\ASAME_TGZ_STOP (?:RUNNER|NPM_PIN|ARCHIVE_IDENTITY|ARCHIVE|OFFLINE_INSTALL|IMPORT)\z') {
+                      [Console]::Error.WriteLine($lastStage[0])
+                  } else { [Console]::Error.WriteLine('SAME_TGZ_STOP WIN_CHILD_PROOF') }
+              } else {
+                  $proof = $stdout[0]
+                  $code = 0
+              }
+          } catch {
+              [Console]::Error.WriteLine('SAME_TGZ_STOP WIN_' + $wrapperStage)
+              $code = 1
+          } finally {
+              $cleanupStage = 'OWNERSHIP'
+              try {
+                  Assert-PlainRunnerDirectory $root
+                  if (-not [string]::Equals([System.IO.Path]::GetDirectoryName($root), $homeCandidate, [System.StringComparison]::OrdinalIgnoreCase) -or
+                      [System.IO.Path]::GetFileName($root) -cne ('whale-archive-smoke-' + $nonce)) { throw 'cleanup-unowned-root' }
+                  $cleanupStage = 'SCAN'
+                  $marker = Get-PlainOwnedItem $ownership $root $false
+                  if ($marker.Length -ne $nonce.Length -or [System.IO.File]::ReadAllText($ownership) -cne $nonce) {
+                      throw 'cleanup-unowned-marker'
+                  }
+                  $ownedTopFiles = @('.whale-archive-owner','archive-smoke.mjs','empty-git.conf','empty-user.npmrc','empty-global.npmrc','controller-stderr.txt')
+                  $ownedTopDirs = @('home','tmp','archives','prefix','npm-cache')
+                  $pending = [System.Collections.Generic.Stack[string]]::new()
+                  $files = [System.Collections.Generic.List[string]]::new()
+                  $dirs = [System.Collections.Generic.List[string]]::new()
+                  $pending.Push($root)
+                  $seen = 0
+                  # Complete the validation pass before altering any file or directory.
+                  while ($pending.Count -gt 0) {
+                      $dir = $pending.Pop()
+                      Assert-PlainRunnerDirectory $dir
+                      foreach ($path in [System.IO.Directory]::EnumerateFileSystemEntries($dir)) {
+                          $seen++
+                          if ($seen -gt 10000) { throw 'cleanup-entry-limit' }
+                          Assert-InOwnedRoot $path $root
+                          $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+                          $directory = $item -is [System.IO.DirectoryInfo]
+                          if ($dir -ceq $root -and (($directory -and $item.Name -cnotin $ownedTopDirs) -or
+                              (-not $directory -and $item.Name -cnotin $ownedTopFiles))) { throw 'cleanup-unknown-top-entry' }
+                          $checked = Get-PlainOwnedItem $path $root $directory
+                          if ($directory) {
+                              $dirs.Add($checked.FullName)
+                              $pending.Push($checked.FullName)
+                          } elseif (-not [string]::Equals($checked.FullName, $ownership, [System.StringComparison]::OrdinalIgnoreCase)) {
+                              $files.Add($checked.FullName)
+                          }
+                      }
+                  }
+
+                  $cleanupStage = 'FILES'
+                  foreach ($path in $files) { Remove-PlainOwnedItem $path $root $false }
+                  $cleanupStage = 'DIRECTORIES'
+                  for ($i = $dirs.Count - 1; $i -ge 0; $i--) { Remove-PlainOwnedItem $dirs[$i] $root $true }
+                  $cleanupStage = 'ROOT'
+                  Remove-PlainOwnedItem $ownership $root $false
+                  # No recursive deletion, even if an unexpected entry appeared after scanning.
+                  Assert-PlainRunnerDirectory $root
+                  [System.IO.Directory]::Delete($root, $false)
+                  if ([System.IO.Directory]::GetFileSystemEntries($homeCandidate, [System.IO.Path]::GetFileName($root)).Length -ne 0) {
+                      throw 'cleanup-root-removal-unconfirmed'
+                  }
+                  $cleanupOk = $true
+              } catch {
+                  [Console]::Error.WriteLine('SAME_TGZ_STOP WIN_CLEANUP_' + $cleanupStage)
+                  $code = 1
+              }
+          }
+
+          if ($cleanupOk) { [Console]::WriteLine('SAME_TGZ_WINDOWS_CLEANUP_OK') }
+          if ($code -eq 0 -and $cleanupOk) { [Console]::WriteLine($proof) } else { $code = 1 }
+          exit $code
