@@ -10,6 +10,7 @@
  *   node scripts/verify-install.mjs                     # 默认 profile
  *   node scripts/verify-install.mjs --profile <dir>     # 指定 profile
  *   node scripts/verify-install.mjs --json              # 机器可读
+ *   node scripts/verify-install.mjs --help              # 仅显示用法
  *
  * 退出码：0 一致（没有副本时打 SKIP 也算 0），1 不一致。
  */
@@ -24,6 +25,20 @@ const root = dirname(dirname(here))
 /** 本地安装和校验共用的默认 profile；显式 --profile 由各入口优先处理。 */
 export function defaultInstallProfileDir() {
   return join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'profiles', 'web')
+}
+
+/** 校验显式 --profile 参数；不读取环境或检查目录。 */
+export function parseProfileArg(argv) {
+  let profile
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg.startsWith('--profile=')) return { invalid: true }
+    if (arg !== '--profile') continue
+    const value = argv[++i]
+    if (!value?.trim() || value.startsWith('--') || value === '-h') return { invalid: true }
+    profile ??= value
+  }
+  return { profile }
 }
 
 /** 三个本地包：仓库目录 → 装进 node_modules 的名字。 */
@@ -144,8 +159,17 @@ export function verifyInstall(profileDir = defaultInstallProfileDir(), {withComp
 }
 
 function main(argv) {
-  const at = argv.indexOf('--profile')
-  const profile = at !== -1 ? argv[at + 1] : undefined
+  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+    console.log('用法：node scripts/verify-install.mjs [--profile <dir>] [--with-companions] [--json]')
+    console.log('默认目标：DSH_HOME 下的 profiles/web；未设置或为空白时用 ~/.dsh/profiles/web。')
+    return
+  }
+  const { profile, invalid } = parseProfileArg(argv)
+  if (invalid) {
+    console.error('用法错误：请用 --profile <dir> 指定非空目录。')
+    process.exitCode = 1
+    return
+  }
   const report = verifyInstall(profile, {withCompanions:argv.includes('--with-companions')})
 
   if (argv.includes('--json')) {

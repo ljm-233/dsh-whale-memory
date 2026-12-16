@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -248,6 +248,89 @@ test('standalone verifier requires the fixed main source entry before reporting 
       assert.deepEqual(diffs.map(d => [d.file, d.kind]), [[entry, 'missing']])
       assert.match(diffs[0].detail, /源码.*入口/)
       assert.equal(diffs[0].source, '')
+    })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('invalid explicit profile arguments stop before a usable temporary default can be selected', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whale-profile-usage-'))
+  try {
+    const put = (path, content) => {
+      const f = join(root, path)
+      mkdirSync(dirname(f), { recursive: true })
+      writeFileSync(f, content)
+    }
+    const source = 'fixture-source'
+    const home = join(root, 'fixture-home')
+    const dshHome = join(root, 'fixture-dsh')
+    const profile = join('fixture-dsh', 'profiles', 'web')
+    const bundle = join(profile, 'node_modules', 'dsh-whale-memory')
+    const manifest = '{"dsh":{"profile":{"bundles":[]}}}\n'
+    const packageJson = version => JSON.stringify({ name: 'dsh-whale-memory', version })
+    for (const p of ['scripts/install-local.mjs', 'scripts/verify-install.mjs', 'lib/dump-config.mjs']) {
+      put(join(source, p), '')
+      copyFileSync(new URL('../' + p, import.meta.url), join(root, source, p))
+    }
+    put(join(source, 'package.json'), packageJson('1.0.0'))
+    put(join(source, 'lib', 'index.mjs'), '// source version\n')
+    // Each case starts with an installable default and distinguishable old bytes.
+    const reset = () => {
+      put(join(profile, 'package.json'), manifest)
+      put(join(bundle, 'package.json'), packageJson('0.0.0'))
+      put(join(bundle, 'lib', 'index.mjs'), '// installed old version\n')
+    }
+    const run = (name, ...args) => {
+      const result = spawnSync(process.execPath, [join(root, source, 'scripts', name + '.mjs'), ...args], {
+        cwd: join(root, source), env: fixtureEnv(home, dshHome), encoding: 'utf8', timeout: 30_000,
+      })
+      if (result.error) throw result.error
+      assert.equal(result.signal, null)
+      return result
+    }
+    const unchanged = () => {
+      assert.equal(readFileSync(join(root, profile, 'package.json'), 'utf8'), manifest)
+      assert.equal(readFileSync(join(root, bundle, 'package.json'), 'utf8'), packageJson('0.0.0'))
+      assert.equal(readFileSync(join(root, bundle, 'lib', 'index.mjs'), 'utf8'), '// installed old version\n')
+      assert.deepEqual(readdirSync(join(root, profile)).sort(), ['node_modules', 'package.json'])
+    }
+
+    for (const [label, args] of [
+      ['missing path', ['--profile']],
+      ['blank path', ['--profile', '  ']],
+      ['another option as path', ['--profile', '--with-companions']],
+      ['unsupported equals form', ['--profile=unused-fixture-value']],
+    ]) {
+      await t.test(label, () => {
+        reset()
+        const results = ['install-local', 'verify-install'].map(name => run(name, ...args))
+        unchanged()
+        for (const r of results) {
+          assert.equal(r.status, 1)
+          assert.equal(r.stdout, '')
+          assert.match(r.stderr, /用法错误.*--profile <dir>/)
+          assert.doesNotMatch(r.stderr, /unused-fixture-value/)
+        }
+      })
+    }
+    await t.test('standalone verifier help does not enter install comparison', () => {
+      reset()
+      // The selected default is intentionally stale: a comparison would fail, not print usage.
+      for (const help of ['--help', '-h']) {
+        const r = run('verify-install', help)
+        assert.equal(r.status, 0, r.stderr)
+        assert.match(r.stdout, /^用法：node scripts\/verify-install\.mjs/)
+        assert.doesNotMatch(r.stdout, /FAIL|SKIP|一致：|fixture-dsh/)
+        assert.equal(r.stderr, '')
+      }
+      unchanged()
+    })
+    await t.test('installer help describes DSH_HOME and its HOME fallback', () => {
+      reset()
+      const r = run('install-local', '--help')
+      assert.equal(r.status, 0, r.stderr)
+      assert.match(r.stdout, /DSH_HOME/)
+      assert.match(r.stdout, /~\/\.dsh\/profiles\/web/)
+      unchanged()
     })
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
