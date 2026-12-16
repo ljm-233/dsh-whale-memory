@@ -1,4 +1,4 @@
-# 把向量服务挂到「启动」文件夹——不需要管理员权限，不改计划任务
+﻿# 把向量服务挂到「启动」文件夹——不需要管理员权限，不改计划任务
 #
 #   .\scripts\install-embed-startup.ps1 `
 #       -ServiceScript "C:\...\patches\embed\embed_server.py" `
