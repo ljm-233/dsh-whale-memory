@@ -152,6 +152,11 @@ for (const [label, setup, reason] of [
   ['extra commit', { extraCommit: true }, 'candidate must be a single commit on the explicit base'],
   ['extra file', { amendCandidate: ({ write }) => write('extra.txt', 'not release metadata\n') },
     'only package.json and CHANGELOG.md may change in the release commit'],
+  ['stable promotion changes a shipped file', {
+    prior: '0.30.0-rc.2', target: '0.30.0',
+    amendBase: ({ write }) => write('client.js', '// Fixture client.\n'),
+    amendCandidate: ({ write }) => write('client.js', '// Unrelated change.\n'),
+  }, 'only package.json and CHANGELOG.md may change in the release commit'],
   ['changed root metadata', { amendCandidate: ({ write, read }) => write(manifests[0], read(manifests[0]).replace('false', 'false, "main": "another.mjs"')) },
     'only the root package version may change'],
   ['wrong package name', { amendCandidate: ({ write, read }) => write(manifests[0], read(manifests[0]).replace('dsh-whale-memory', 'wrong-root')) },
