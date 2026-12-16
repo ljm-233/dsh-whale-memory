@@ -41,17 +41,30 @@ const runCli = (args, input) => {
   assert.equal(result.signal, null)
   return result
 }
+const idle = { ...base, case: 'idle', toolCalls: 0, firstToolMs: null, readFiles: [] }
 for (const [args, input, problem] of [
   [[], 'DEMO_TAG', 'input is not valid JSON.'],
   [['tests/score-long-session.mjs/DEMO_PATH'], undefined, 'cannot read input.'],
   [[], '{}', 'invalid normalized evidence.'],
+  ...[true, 1, [], 'DEMO_TAG'].map(req => [
+    [], JSON.stringify([{ ...idle, requests: [req] }]), 'invalid normalized evidence.',
+  ]),
 ]) {
   const result = runCli(args, input)
   assert.equal(result.status, 2)
   assert.equal(result.stdout, '')
   assert.equal(result.stderr, 'Unable to score acceptance evidence: ' + problem + '\n')
 }
-const result = runCli([], JSON.stringify([base, timeout]))
+// An observed request with no usage is valid; no request is not evidence.
+const samples = [base, timeout, ...[[], [{}], [{ output: 1 }]].map(requests => ({ ...idle, requests }))]
+const result = runCli([], JSON.stringify(samples))
 assert.equal(result.status, 0)
 assert.equal(result.stderr, '')
-assert.deepEqual(JSON.parse(result.stdout), scoreRuns([base, timeout]))
+const scores = JSON.parse(result.stdout)
+assert.deepEqual(scores, scoreRuns(samples))
+const [none, unknown, terse] = scores.rows.slice(2)
+assert.equal(none.confirmed, false)
+assert.equal(unknown.confirmed, true)
+assert.deepEqual(unknown.usage, { input: null, cacheHit: null, cacheMiss: null, output: null })
+assert.equal(terse.confirmed, true)
+assert.equal(terse.usage.output, 1)
