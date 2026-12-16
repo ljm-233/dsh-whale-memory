@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 默认只把鲸鱼记忆主插件装进一个 profile（默认 ~/.dsh/profiles/web）。
+ * 默认只安装鲸鱼记忆主插件。目标默认是 DSH_HOME 下的 profiles/web，未设置或为空白时用 ~/.dsh/profiles/web。
  *
  * dsh 更新或 pnpm 重装时，手工复制进去的包会被清掉——
  * 这个脚本用来一条命令恢复，顺便把 bundles 名单补全。
@@ -24,7 +24,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, r
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defaultInstallProfileDir, isSourceBackup, PACKAGES, verifyInstall } from './verify-install.mjs'
+import { defaultInstallProfileDir, isSourceBackup, PACKAGES, parseProfileArg, verifyInstall } from './verify-install.mjs'
 import { loadLayerConfig } from '../lib/dump-config.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -39,7 +39,7 @@ const flagValue = (name, fallback = null) => {
 if (flag('help') || argv.includes('-h')) {
   console.log(`用法: node scripts/install-local.mjs [选项]
 
-  --profile <dir>        目标 profile（默认 ~/.dsh/profiles/web）
+  --profile <dir>        目标 profile（默认 DSH_HOME 下的 profiles/web；未设置或为空白时用 ~/.dsh/profiles/web）
   --with-companions     额外安装并启用群聊语料和主动消息（默认不碰现有副本）
   --with-group-dump      顺带装第二层落盘定时器（写 ~/.config/systemd/user/ 并 enable --now）
   --render-units <dir>   只把 unit 模板渲染到 <dir>，不装包、不动 systemd
@@ -47,6 +47,12 @@ if (flag('help') || argv.includes('-h')) {
   --help, -h             看这段
 `)
   process.exit(0)
+}
+
+const profileArg = parseProfileArg(argv)
+if (profileArg.invalid) {
+  console.error('用法错误：请用 --profile <dir> 指定非空目录。')
+  process.exit(1)
 }
 
 const GROUP_DUMP_UNITS = ['dsh-group-dump.service', 'dsh-group-dump.timer']
@@ -93,7 +99,7 @@ if (flag('with-group-dump') && process.platform !== 'linux') {
   process.exit(2)
 }
 
-const profile = flagValue('profile') ?? defaultInstallProfileDir()
+const profile = profileArg.profile ?? defaultInstallProfileDir()
 
 
 if (!existsSync(join(profile, 'package.json'))) {
