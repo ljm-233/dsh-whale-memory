@@ -1,22 +1,12 @@
-name: Whale package archive and npm import (Windows and macOS)
+name: Whale package archive and npm import (Windows cleanup evidence)
 on:
   push:
-    branches: [pilot/whale-package-archive-npm-v4-20261216]
+    branches: [pilot/whale-package-archive-npm-win-v5-20261216]
 permissions: {}
 jobs:
   archive-import:
-    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-package-archive-npm-v4-20261216' && github.event_name == 'push' && github.event.created && github.sha == github.event.after && github.run_attempt == 1
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2022
-            platform: win32
-            arch: x64
-          - runner: macos-15
-            platform: darwin
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
+    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-package-archive-npm-win-v5-20261216' && github.event_name == 'push' && github.event.created && github.sha == github.event.after && github.run_attempt == 1
+    runs-on: windows-2022
     timeout-minutes: 8
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # public Node provisioning only
@@ -28,20 +18,90 @@ jobs:
       - name: Pack exact public source, inspect, install offline, and import
         shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
         env:
-          WHALE_PLATFORM: ${{ matrix.platform }}
-          WHALE_ARCH: ${{ matrix.arch }}
+          WHALE_PLATFORM: win32
+          WHALE_ARCH: x64
         run: |
           # Trusted exact public package only; no publish/tag/upload/host/provider.
           # Each runner hashes its own archive. Offline npm is not an OS egress control.
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          $homeCandidate = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP)
-          if (-not [System.IO.Directory]::Exists($homeCandidate)) { throw 'ARCHIVE_RUNNER_TEMP_MISSING' }
-          $root = Join-Path $homeCandidate ('whale-archive-smoke-' + [guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          function Assert-PlainRunnerDirectory([string]$Path) {
+              for ($here = [System.IO.DirectoryInfo]::new($Path); $null -ne $here; $here = $here.Parent) {
+                  if (-not $here.Exists -or ($here.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                      throw 'cleanup-unsafe-directory'
+                  }
+              }
+          }
+
+          function Assert-InOwnedRoot([string]$Path, [string]$Root) {
+              $relative = [System.IO.Path]::GetRelativePath($Root, $Path)
+              if ($relative -ceq '.' -or $relative -match '^\.\.(?:[\\/]|$)' -or
+                  [System.IO.Path]::IsPathRooted($relative)) { throw 'cleanup-outside-owned-root' }
+          }
+
+          function Get-PlainOwnedItem([string]$Path, [string]$Root, [bool]$IsDirectory) {
+              Assert-InOwnedRoot $Path $Root
+              Assert-PlainRunnerDirectory ([System.IO.Path]::GetDirectoryName($Path))
+              $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+              if (-not $item.Exists -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                  throw 'cleanup-unsupported-item'
+              }
+              if ($IsDirectory) {
+                  if ($item -isnot [System.IO.DirectoryInfo]) { throw 'cleanup-not-directory' }
+              } else {
+                  if ($item -isnot [System.IO.FileInfo] -or -not [OwnedSmokeFile]::IsPlainSingleLink($Path)) {
+                      throw 'cleanup-not-single-link-file'
+                  }
+              }
+              return $item
+          }
+
+          function Remove-PlainOwnedItem([string]$Path, [string]$Root, [bool]$IsDirectory) {
+              for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                  try {
+                      $item = Get-PlainOwnedItem $Path $Root $IsDirectory
+                      $attributes = $item.Attributes
+                      if ($attributes -band [System.IO.FileAttributes]::ReadOnly) {
+                          # Only a checked, owned entry; don't alter ACLs or other attributes.
+                          $cleared = $attributes -band (-bnot [int][System.IO.FileAttributes]::ReadOnly)
+                          if ($cleared -eq 0) { $cleared = [System.IO.FileAttributes]::Normal }
+                          [System.IO.File]::SetAttributes($Path, [System.IO.FileAttributes]$cleared)
+                      }
+                      if ($IsDirectory) { [System.IO.Directory]::Delete($Path, $false) }
+                      else { [System.IO.File]::Delete($Path) }
+                      return
+                  } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+                      if ($attempt -eq 2) { throw }
+                      Start-Sleep -Milliseconds 250
+                  }
+              }
+              throw 'cleanup-removal-unconfirmed'
+          }
+
+          try {
+              if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $env:RUNNER_OS -cne 'Windows' -or
+                  $env:WHALE_PLATFORM -cne 'win32' -or $env:WHALE_ARCH -cne 'x64') { throw 'scope' }
+              $homeCandidate = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP)
+              Assert-PlainRunnerDirectory $homeCandidate
+              $nonce = [guid]::NewGuid().ToString('N')
+              $root = Join-Path $homeCandidate ('whale-archive-smoke-' + $nonce)
+              New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          } catch {
+              [Console]::Error.WriteLine('ARCHIVE_NPM_IMPORT_STOP RUNNER_TEMP')
+              exit 1
+          }
           $code = 1
           $proof = $null
+          $cleanupOk = $false
+          $wrapperStage = 'OWNER_MARKER'
+          $ownership = Join-Path $root '.whale-archive-owner'
           try {
+              $markerStream = [System.IO.File]::Open($ownership, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+              try {
+                  [byte[]]$markerBytes = [System.Text.Encoding]::ASCII.GetBytes($nonce)
+                  $markerStream.Write($markerBytes, 0, $markerBytes.Length)
+              } finally { $markerStream.Dispose() }
+              $wrapperStage = 'NODE_PIN'
               # setup-node prepends its pinned executable. Select the first PATH result;
               # later results are usually stock Node and are never a fallback.
               $applications = @(Get-Command -Name node -CommandType Application -ErrorAction Stop)
@@ -52,17 +112,13 @@ jobs:
                   throw 'ARCHIVE_NPM_IMPORT_STOP NODE_PIN'
               }
               $nodeFile = Get-Item -LiteralPath $nodeSource -Force -ErrorAction Stop
-              $nodeLeaf = if ($env:WHALE_PLATFORM -ceq 'win32') { 'node.exe' } else { 'node' }
+              $nodeLeaf = 'node.exe'
               if ($nodeFile -isnot [System.IO.FileInfo] -or -not $nodeFile.Exists -or $nodeFile.Name -cne $nodeLeaf -or
                   ($nodeFile.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
                   throw 'ARCHIVE_NPM_IMPORT_STOP NODE_PIN'
               }
               $node = $nodeFile.FullName
-              if ($env:WHALE_PLATFORM -ceq 'darwin') {
-                  $execute = [System.IO.UnixFileMode]::UserExecute -bor [System.IO.UnixFileMode]::GroupExecute -bor [System.IO.UnixFileMode]::OtherExecute
-                  if (([System.IO.File]::GetUnixFileMode($node) -band $execute) -eq 0) { throw 'ARCHIVE_NPM_IMPORT_STOP NODE_PIN' }
-              }
-              $nodePin = @(& $node '-e' 'console.log(process.platform + " " + process.arch + " " + process.version)')
+              $nodePin = @(& $node '-e' 'console.log(process.platform + " " + process.arch + " " + process.version)' 2>$null)
               $nodeExit = $LASTEXITCODE
               if ($nodeExit -ne 0 -or $nodePin.Count -ne 1 -or $nodePin[0] -cne ($env:WHALE_PLATFORM + ' ' + $env:WHALE_ARCH + ' v24.24.0')) {
                   throw 'ARCHIVE_NPM_IMPORT_STOP NODE_PIN'
@@ -308,23 +364,118 @@ jobs:
           if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main()
           '@
               [System.IO.File]::WriteAllText($controller, $javascript, [System.Text.UTF8Encoding]::new($false))
-              $stdout = @(& $node $controller $root $env:WHALE_PLATFORM $env:WHALE_ARCH)
+              $wrapperStage = 'CHILD_PROOF'
+              $childStderr = Join-Path $root 'controller-stderr.txt'
+              $stdout = @(& $node $controller $root $env:WHALE_PLATFORM $env:WHALE_ARCH 2>$childStderr)
               $childExit = $LASTEXITCODE
               $prefix = 'ARCHIVE_NPM_IMPORT_OK ' + $env:WHALE_PLATFORM + ' ' + $env:WHALE_ARCH +
                   ' a2b1093afa3fd22d3b6f2baa3a27dc2496d2ee65 dsh-whale-memory 0.29.0 '
               $shape = '\A' + [regex]::Escape($prefix) + '[a-f0-9]{64} [1-9][0-9]{0,2}\z'
               if ($childExit -eq 0 -and $stdout.Count -eq 1 -and $stdout[0] -is [string] -and $stdout[0] -cmatch $shape) {
                   $proof = $stdout[0]
+                  [Console]::WriteLine($proof.Replace('ARCHIVE_NPM_IMPORT_OK ', 'ARCHIVE_NPM_IMPORT_CONTROLLER_OK '))
                   $code = 0
               } else {
-                  [Console]::Error.WriteLine('ARCHIVE_NPM_IMPORT_STOP CHILD_PROOF')
+                  $lastStage = @(Get-Content -LiteralPath $childStderr -TotalCount 2 -ErrorAction Stop)
+                  if ($lastStage.Count -eq 1 -and $lastStage[0] -cmatch '\AARCHIVE_NPM_IMPORT_STOP (?:RUNNER|SOURCE_PIN|PACK|ARCHIVE|OFFLINE_INSTALL|IMPORT)\z') {
+                      [Console]::Error.WriteLine($lastStage[0])
+                  } else {
+                      [Console]::Error.WriteLine('ARCHIVE_NPM_IMPORT_STOP CHILD_PROOF')
+                  }
               }
+          } catch {
+              [Console]::Error.WriteLine('ARCHIVE_NPM_IMPORT_STOP ' + $wrapperStage)
+              $code = 1
           } finally {
-              try { [System.IO.Directory]::Delete($root, $true) }
-              catch { [Console]::Error.WriteLine('ARCHIVE_NPM_IMPORT_STOP CLEANUP'); $code = 1 }
+              $cleanupStage = 'OWNERSHIP'
+              try {
+                  Assert-PlainRunnerDirectory $root
+                  if (-not [string]::Equals([System.IO.Path]::GetDirectoryName($root), $homeCandidate, [System.StringComparison]::OrdinalIgnoreCase) -or
+                      [System.IO.Path]::GetFileName($root) -cne ('whale-archive-smoke-' + $nonce)) { throw 'cleanup-unowned-root' }
+                  $cleanupStage = 'LINK_CHECK'
+                  Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using Microsoft.Win32.SafeHandles;
+
+          public static class OwnedSmokeFile {
+              [StructLayout(LayoutKind.Sequential)]
+              struct FileInfo {
+                  public uint Attributes;
+                  public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+                  public System.Runtime.InteropServices.ComTypes.FILETIME AccessTime;
+                  public System.Runtime.InteropServices.ComTypes.FILETIME WriteTime;
+                  public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+              }
+              [DllImport("kernel32.dll", EntryPoint="CreateFileW", ExactSpelling=true, CharSet=CharSet.Unicode, SetLastError=true)]
+              static extern SafeFileHandle Open(string path, uint access, uint share, IntPtr security, uint open, uint flags, IntPtr template);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInfo info);
+
+              public static bool IsPlainSingleLink(string path) {
+                  // FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+                  // No content read or writable handle; do not follow a file reparse point.
+                  using (var handle = Open(path, 0x80, 7, IntPtr.Zero, 3, 0x200000, IntPtr.Zero)) {
+                      FileInfo info;
+                      return !handle.IsInvalid && GetFileInformationByHandle(handle, out info)
+                          && (info.Attributes & 0x410) == 0 && info.NumberOfLinks == 1;
+                  }
+              }
           }
-          if ($code -eq 0) {
-              [Console]::WriteLine($proof)
-              [Console]::WriteLine('ARCHIVE_NPM_IMPORT_CLEANUP_OK')
+          '@
+                  $cleanupStage = 'SCAN'
+                  $marker = Get-PlainOwnedItem $ownership $root $false
+                  if ($marker.Length -ne $nonce.Length -or [System.IO.File]::ReadAllText($ownership) -cne $nonce) {
+                      throw 'cleanup-unowned-marker'
+                  }
+                  $ownedTopFiles = @('.whale-archive-owner','archive-smoke.mjs','empty-git.conf','empty-user.npmrc','empty-global.npmrc','controller-stderr.txt')
+                  $ownedTopDirs = @('home','tmp','source','archives','prefix','empty-hooks','npm-cache')
+                  $pending = [System.Collections.Generic.Stack[string]]::new()
+                  $files = [System.Collections.Generic.List[string]]::new()
+                  $dirs = [System.Collections.Generic.List[string]]::new()
+                  $pending.Push($root)
+                  $seen = 0
+                  # Complete the validation pass before altering any file or directory.
+                  while ($pending.Count -gt 0) {
+                      $dir = $pending.Pop()
+                      Assert-PlainRunnerDirectory $dir
+                      foreach ($path in [System.IO.Directory]::EnumerateFileSystemEntries($dir)) {
+                          $seen++
+                          if ($seen -gt 10000) { throw 'cleanup-entry-limit' }
+                          Assert-InOwnedRoot $path $root
+                          $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+                          $directory = $item -is [System.IO.DirectoryInfo]
+                          if ($dir -ceq $root -and (($directory -and $item.Name -cnotin $ownedTopDirs) -or
+                              (-not $directory -and $item.Name -cnotin $ownedTopFiles))) { throw 'cleanup-unknown-top-entry' }
+                          $checked = Get-PlainOwnedItem $path $root $directory
+                          if ($directory) {
+                              $dirs.Add($checked.FullName)
+                              $pending.Push($checked.FullName)
+                          } elseif (-not [string]::Equals($checked.FullName, $ownership, [System.StringComparison]::OrdinalIgnoreCase)) {
+                              $files.Add($checked.FullName)
+                          }
+                      }
+                  }
+
+                  $cleanupStage = 'FILES'
+                  foreach ($path in $files) { Remove-PlainOwnedItem $path $root $false }
+                  $cleanupStage = 'DIRECTORIES'
+                  for ($i = $dirs.Count - 1; $i -ge 0; $i--) { Remove-PlainOwnedItem $dirs[$i] $root $true }
+                  $cleanupStage = 'ROOT'
+                  Remove-PlainOwnedItem $ownership $root $false
+                  # No recursive deletion, even if an unexpected entry appeared after scanning.
+                  Assert-PlainRunnerDirectory $root
+                  [System.IO.Directory]::Delete($root, $false)
+                  if ([System.IO.Directory]::GetFileSystemEntries($homeCandidate, [System.IO.Path]::GetFileName($root)).Length -ne 0) {
+                      throw 'cleanup-root-removal-unconfirmed'
+                  }
+                  $cleanupOk = $true
+              } catch {
+                  [Console]::Error.WriteLine('ARCHIVE_NPM_IMPORT_STOP CLEANUP_' + $cleanupStage)
+                  $code = 1
+              }
           }
+          if ($code -eq 0) { [Console]::WriteLine($proof) }
+          if ($cleanupOk) { [Console]::WriteLine('ARCHIVE_NPM_IMPORT_CLEANUP_OK') }
           exit $code
