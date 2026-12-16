@@ -1,4 +1,4 @@
-# Windows 11：一键准备向量服务
+﻿# Windows 11：一键准备向量服务
 #
 #   .\scripts\setup-embed.ps1
 #
