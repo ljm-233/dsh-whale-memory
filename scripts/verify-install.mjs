@@ -35,6 +35,8 @@ export const PACKAGES = [
 
 /** 安装脚本会复制过去的顶层条目；其余文件不参与比对。 */
 const TOP_FILES = ['client.js', 'cordis.patch.yml', 'package.json', 'README.md', 'LICENSE', 'NOTICE']
+// 主包 package.json 的 main 与根导出约定；不从待校验 manifest 读取任意路径。
+const MAIN_ENTRY = 'lib/index.mjs'
 
 /** Keep developer backup artifacts out of both local installs and comparisons. */
 export const isSourceBackup = name => /\.bak(?:[-.]|$)/iu.test(name)
@@ -100,7 +102,13 @@ export function verifyInstall(profileDir = defaultInstallProfileDir(), {withComp
       continue
     }
 
-    for (const file of sourceFiles(pkg.dir)) {
+    const files = sourceFiles(pkg.dir)
+    if (pkg === PACKAGES[0] && !files.includes(MAIN_ENTRY)) {
+      entry.diffs.push({
+        file: MAIN_ENTRY, kind: 'missing', detail: '源码缺少或无法枚举主包入口', source: '', installed: '',
+      })
+    }
+    for (const file of files) {
       const from = join(pkg.dir, file)
       const to = join(target, file)
       let same = false

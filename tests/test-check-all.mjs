@@ -79,6 +79,7 @@ test('local installer and standalone verifier select the same profile', async (t
       copyFileSync(new URL('../' + path, import.meta.url), join(root, path))
     }
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: bundleName }))
+    writeFileSync(join(root, 'lib', 'index.mjs'), '// synthetic main entry\n')
     for (const profile of [homeProfile, overrideProfile]) {
       const bundle = join(profile, 'node_modules', bundleName)
       mkdirSync(bundle, { recursive: true })
@@ -181,5 +182,72 @@ test('standalone verifier runs through a directory alias but stays inert on impo
       assert.equal(imported.stdout.trim(), 'IMPORT_ONLY')
       assert.equal(imported.stderr, '')
     }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('standalone verifier requires the fixed main source entry before reporting a match', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'whale-verify-main-entry-'))
+  try {
+    const file = (path, content) => {
+      const full = join(root, path)
+      mkdirSync(dirname(full), { recursive: true })
+      writeFileSync(full, content)
+    }
+    const profile = 'fixture-profile'
+    const mainTarget = join(profile, 'node_modules', 'dsh-whale-memory')
+    const entry = 'lib/index.mjs'
+    const manifest = JSON.stringify({
+      name: 'dsh-whale-memory',
+      main: entry,
+      exports: { '.': './lib/index.mjs', './optional': './not-a-verifier-input.mjs' },
+    })
+    const stub = '// synthetic runtime entry\n'
+    mkdirSync(join(root, 'scripts'))
+    copyFileSync(new URL('../scripts/verify-install.mjs', import.meta.url), join(root, 'scripts', 'verify-install.mjs'))
+    file('package.json', manifest)
+    file(entry, stub)
+    file(join(profile, 'package.json'), '{}')
+    file(join(mainTarget, 'package.json'), manifest)
+    file(join(mainTarget, entry), stub)
+    file(join(mainTarget, 'extra-file.txt'), 'the target may contain extra files')
+    for (const [dir, name] of [['corpus', 'dsh-group-corpus'], ['proactive', 'dsh-proactive-message']]) {
+      const companionManifest = JSON.stringify({ name, main: entry })
+      file(join(dir, 'package.json'), companionManifest)
+      file(join(profile, 'node_modules', name, 'package.json'), companionManifest)
+    }
+    const run = (expectedStatus, ...args) => {
+      const result = spawnSync(process.execPath, [
+        join(root, 'scripts', 'verify-install.mjs'), '--profile', join(root, profile), '--json', ...args,
+      ], { cwd: root, env: fixtureEnv(join(root, 'synthetic-home')), encoding: 'utf8', timeout: 30_000 })
+      if (result.error) throw result.error
+      assert.equal(result.signal, null)
+      assert.equal(result.status, expectedStatus, result.stdout + result.stderr)
+      const report = JSON.parse(result.stdout)
+      assert.equal(report.profile, join(root, profile))
+      assert.equal(report.ok, expectedStatus === 0)
+      assert.equal(report.skipped, false)
+      return report.packages
+    }
+
+    await t.test('matching required entry passes, without requiring optional or extra paths', () => {
+      const packages = run(0)
+      assert.deepEqual(packages.map(p => [p.name, p.files, p.diffs]), [['dsh-whale-memory', 2, []]])
+      assert.deepEqual(run(0, '--with-companions').map(p => [p.name, p.files]), [
+        ['dsh-whale-memory', 2], ['dsh-group-corpus', 1], ['dsh-proactive-message', 1],
+      ])
+    })
+    await t.test('missing installed entry still fails as a target difference', () => {
+      rmSync(join(root, mainTarget, entry))
+      const [{ diffs }] = run(1)
+      assert.deepEqual(diffs.map(d => [d.file, d.kind]), [[entry, 'missing']])
+      assert.ok(diffs[0].source)
+    })
+    await t.test('missing from both source and target fails instead of passing an incomplete source', () => {
+      rmSync(join(root, entry))
+      const [{ diffs }] = run(1)
+      assert.deepEqual(diffs.map(d => [d.file, d.kind]), [[entry, 'missing']])
+      assert.match(diffs[0].detail, /源码.*入口/)
+      assert.equal(diffs[0].source, '')
+    })
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
