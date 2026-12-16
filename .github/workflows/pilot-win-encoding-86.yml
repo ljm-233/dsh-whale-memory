@@ -1,25 +1,68 @@
-name: PR 86 Windows 2022 decoder control
+name: PR 86 Windows 2022 decoder exit controls
 on:
   push:
-    branches: [pilot/whale-86-wsh-2022-20261216]
+    branches: [pilot/whale-86-wsh-exitcode-20261216]
 permissions: {}
 jobs:
   decoder-control:
-    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-86-wsh-2022-20261216' && github.event_name == 'push' && github.event.created && github.run_attempt == 1
+    if: github.repository == 'ljm-233/dsh-whale-memory' && github.ref == 'refs/heads/pilot/whale-86-wsh-exitcode-20261216' && github.event_name == 'push' && github.event.created && github.run_attempt == 1
     runs-on: windows-2022
     timeout-minutes: 3
     steps:
-      - name: Check fixed test-string decoding only
+      - name: Check fixed test strings through exit controls
         shell: powershell -NoLogo -NoProfile -NonInteractive -File "{0}"
         run: |
-          # Second-host decoder capability probe. Never run on a real workstation.
+          # Isolated decoder capability probe. Never run on a real workstation.
           $DisposableHost = [switch]($env:CI -eq 'true' -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_OS -ceq 'Windows')
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
 
-          function Report($Phase, $Result, $ExitClass, $OutClass, $ErrClass) {
-              [Console]::WriteLine("$Phase RESULT=$Result EXIT=$ExitClass STDOUT=$OutClass STDERR=$ErrClass")
+          function Get-DecoderVerdict([string]$Mode, [string]$Transport, [int]$ExitCode, [string]$Out, [string]$Err) {
+              switch -CaseSensitive ($Mode) {
+                  'ASCII' { $onMatch = 71; $onDifference = 37; $expectMatch = $true }
+                  'UTF16_TRIPWIRE' { $onMatch = 73; $onDifference = 38; $expectMatch = $false }
+                  'UTF16_MATCH' { $onMatch = 73; $onDifference = 38; $expectMatch = $true }
+                  default { throw 'unknown-phase' }
+              }
+              switch -CaseSensitive ($Transport) {
+                  'START_FAILED' { return 'START_FAILED' }
+                  'TIMEOUT' { return 'TIMEOUT' }
+                  'IO_TIMEOUT' { return 'IO_TIMEOUT' }
+                  'EXITED' { }
+                  default { throw 'unknown-transport' }
+              }
+              if ($Out -cne '' -or $Err -cne '') { return 'NONEMPTY_STREAM' }
+              if ($ExitCode -eq $onMatch) {
+                  if ($expectMatch) { return 'EXPECTED_MATCH' }
+                  return 'UNEXPECTED_MATCH'
+              }
+              if ($ExitCode -eq $onDifference) {
+                  if ($expectMatch) { return 'UNEXPECTED_MISMATCH' }
+                  return 'EXPECTED_MISMATCH'
+              }
+              return 'UNEXPECTED_EXIT'
           }
+          function Get-DecoderTerminal([string]$Mode, [string]$Verdict) {
+              switch -CaseSensitive ($Mode) {
+                  'ASCII' { if ($Verdict -ceq 'EXPECTED_MATCH') { return 'NEXT' }; return 'DECODER_NOT_RUN_ASCII' }
+                  'UTF16_TRIPWIRE' { if ($Verdict -ceq 'EXPECTED_MISMATCH') { return 'NEXT' }; return 'DECODER_TRIPWIRE_UNCONFIRMED' }
+                  'UTF16_MATCH' {
+                      if ($Verdict -ceq 'EXPECTED_MATCH') { return 'DECODER_CAPABILITY_OK' }
+                      if ($Verdict -ceq 'UNEXPECTED_MISMATCH') { return 'DECODER_UTF16_COMPARISON_MISMATCH' }
+                      return 'DECODER_UTF16_UNCONFIRMED'
+                  }
+                  default { throw 'unknown-phase' }
+              }
+          }
+          function Report-Probe([string]$Mode, [string]$Transport, [int]$ExitCode = 0, [string]$Out = '', [string]$Err = '') {
+              $verdict = Get-DecoderVerdict $Mode $Transport $ExitCode $Out $Err
+              $exitClass = if ($Transport -cne 'EXITED') { 'NOT_OBSERVED' } elseif ($ExitCode -in @(0, 37, 38, 71, 73)) { [string]$ExitCode } else { 'OTHER' }
+              $outClass = if ($Transport -cne 'EXITED') { 'NOT_OBSERVED' } elseif ($Out -ceq '') { 'EMPTY' } else { 'PRESENT' }
+              $errClass = if ($Transport -cne 'EXITED') { 'NOT_OBSERVED' } elseif ($Err -ceq '') { 'EMPTY' } else { 'PRESENT' }
+              [Console]::WriteLine("$Mode RESULT=$verdict EXIT=$exitClass STDOUT=$outClass STDERR=$errClass")
+              return $verdict
+          }
+
           function Assert-PlainAncestors([string]$Path) {
               $dir = [IO.DirectoryInfo]::new($Path)
               while ($null -ne $dir) {
@@ -39,23 +82,32 @@ jobs:
 
           function Invoke-Probe([string]$Mode) {
               $nl = [string][char]13 + [char]10
-              if ($Mode -ceq 'UTF16') {
-                  $leaf = 'decode-only.vbs'
-                  $marker = 'WSH_UTF16_SOURCE_OK'
-                  $literal = ([string][char]0x6D4B) + ([string][char]0x8BD5)
-                  $body = @('Option Explicit',
-                      ('If StrComp("{0} path", ChrW(27979) & ChrW(35797) & " path", vbBinaryCompare) <> 0 Then WScript.Quit 38' -f $literal),
-                      'WScript.Echo "WSH_UTF16_SOURCE_OK"', 'WScript.Quit 0') -join $nl
-                  $expectedHash = '2a4f0d6c6fe11b99828dbb8b209e604dbd2b91115e10d6cdc2988d460c8ec5cb'
-                  [byte[]]$bytes = [byte[]]@(0xff, 0xfe) + [Text.Encoding]::Unicode.GetBytes($body + $nl)
-              } else {
-                  $leaf = 'ascii-control.vbs'
-                  $marker = 'WSH_ASCII_CONTROL_OK'
-                  $body = @('Option Explicit',
-                      'If StrComp("plain path", "plain path", vbBinaryCompare) <> 0 Then WScript.Quit 37',
-                      'WScript.Echo "WSH_ASCII_CONTROL_OK"', 'WScript.Quit 0') -join $nl
-                  $expectedHash = '01b2773d89b0f5f09dc1a50306721dc46a135d58245144802535e996394c9e00'
-                  [byte[]]$bytes = [Text.Encoding]::ASCII.GetBytes($body + $nl)
+              switch -CaseSensitive ($Mode) {
+                  'ASCII' {
+                      $leaf = 'ascii-control.vbs'
+                      $body = @('Option Explicit',
+                          'If StrComp("plain path", "plain path", vbBinaryCompare) <> 0 Then WScript.Quit 37',
+                          'WScript.Quit 71') -join $nl
+                      $expectedHash = '5b1dcc1909bb3246629b876aa49c69d213246cdc19731c5d7ab25e830e085ddc'
+                      [byte[]]$bytes = [Text.Encoding]::ASCII.GetBytes($body + $nl)
+                  }
+                  { $_ -ceq 'UTF16_TRIPWIRE' -or $_ -ceq 'UTF16_MATCH' } {
+                      if ($Mode -ceq 'UTF16_TRIPWIRE') {
+                          $leaf = 'utf16-tripwire.vbs'
+                          $second = [char]0x8BDD
+                          $expectedHash = 'a8ed8046a2141e0aec277259ac86458704c5c0e8f6174ebc5b7e7156d5ee27db'
+                      } else {
+                          $leaf = 'utf16-match.vbs'
+                          $second = [char]0x8BD5
+                          $expectedHash = 'd8d87da7f8ceafd389407c4dd2740d25d8c3a8573cbd4e907c016b83678ca1a7'
+                      }
+                      $literal = ([string][char]0x6D4B) + $second
+                      $body = @('Option Explicit',
+                          ('If StrComp("{0} path", ChrW(27979) & ChrW(35797) & " path", vbBinaryCompare) <> 0 Then WScript.Quit 38' -f $literal),
+                          'WScript.Quit 73') -join $nl
+                      [byte[]]$bytes = [byte[]]@(0xff, 0xfe) + [Text.Encoding]::Unicode.GetBytes($body + $nl)
+                  }
+                  default { throw 'unknown-phase' }
               }
               Assert-PlainAncestors $scratch
               $path = [IO.Path]::GetFullPath([IO.Path]::Combine($scratch, $leaf))
@@ -82,30 +134,18 @@ jobs:
                   $job.StartInfo.RedirectStandardError = $true
                   try { $started = $job.Start() } catch { $started = $false }
                   if (-not $started) {
-                      Report $Mode START_FAILED NOT_OBSERVED NOT_OBSERVED NOT_OBSERVED
-                      return $false
+                      return (Report-Probe $Mode START_FAILED)
                   }
                   $outTask = $job.StandardOutput.ReadToEndAsync()
                   $errTask = $job.StandardError.ReadToEndAsync()
                   if (-not $job.WaitForExit(12000)) {
                       try { $job.Kill(); $null = $job.WaitForExit(2000) } catch { }
-                      Report $Mode TIMEOUT NOT_OBSERVED NOT_OBSERVED NOT_OBSERVED
-                      return $false
+                      return (Report-Probe $Mode TIMEOUT)
                   }
-                  $exitClass = if ($job.ExitCode -eq 0) { 'ZERO' } else { 'NONZERO' }
                   if (-not $outTask.Wait(2000) -or -not $errTask.Wait(2000)) {
-                      Report $Mode IO_TIMEOUT $exitClass NOT_OBSERVED NOT_OBSERVED
-                      return $false
+                      return (Report-Probe $Mode IO_TIMEOUT)
                   }
-                  $stdout = $outTask.Result
-                  $stderr = $errTask.Result
-                  $outClass = if ($stdout -ceq $marker -or $stdout -ceq ($marker + $nl) -or
-                      $stdout -ceq ($marker + [char]10)) { 'EXPECTED_ONLY' } elseif ($stdout -eq '') { 'EMPTY' } else { 'OTHER' }
-                  $errClass = if ($stderr -eq '') { 'EMPTY' } else { 'PRESENT' }
-                  $ok = $exitClass -ceq 'ZERO' -and $outClass -ceq 'EXPECTED_ONLY'
-                  $result = if ($ok) { 'OK' } else { 'CONTROL_UNCONFIRMED' }
-                  Report $Mode $result $exitClass $outClass $errClass
-                  return $ok
+                  return (Report-Probe $Mode EXITED $job.ExitCode $outTask.Result $errTask.Result)
               } finally { $job.Dispose() }
           }
 
@@ -127,10 +167,14 @@ jobs:
               if ([IO.Directory]::Exists($scratch) -or [IO.File]::Exists($scratch)) { throw 'scratch-collision' }
               $null = [IO.Directory]::CreateDirectory($scratch)
               $ready = $true
-              if (Invoke-Probe 'ASCII') {
-                  $terminal = 'DECODER_UTF16_UNCONFIRMED'; $code = 1
-                  if (Invoke-Probe 'UTF16') { $terminal = 'DECODER_CAPABILITY_OK'; $code = 0 }
-              } else { $terminal = 'DECODER_NOT_RUN_ASCII' }
+              foreach ($mode in @('ASCII','UTF16_TRIPWIRE','UTF16_MATCH')) {
+                  $verdict = Invoke-Probe $mode
+                  $terminal = Get-DecoderTerminal $mode $verdict
+                  if ($terminal -cne 'NEXT') {
+                      $code = if ($terminal -ceq 'DECODER_CAPABILITY_OK') { 0 } elseif ($mode -ceq 'ASCII') { 2 } else { 1 }
+                      break
+                  }
+              }
           } catch {
               $terminal = 'DECODER_ABORTED'
               if ($code -eq 0) { $code = 1 }
@@ -138,7 +182,7 @@ jobs:
               if ($ready) {
                   try {
                       Assert-PlainAncestors $scratch
-                      foreach ($leaf in @('ascii-control.vbs','decode-only.vbs')) {
+                      foreach ($leaf in @('ascii-control.vbs','utf16-tripwire.vbs','utf16-match.vbs')) {
                           $path = [IO.Path]::Combine($scratch, $leaf)
                           if ([IO.File]::Exists($path)) {
                               if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'unsafe-cleanup' }
@@ -148,7 +192,7 @@ jobs:
                       [IO.Directory]::Delete($scratch, $false)
                   } catch {
                       [Console]::WriteLine('DECODER_CLEANUP_INCOMPLETE')
-                      if ($code -eq 0) { $terminal = 'DECODER_ABORTED'; $code = 1 }
+                      $terminal = 'DECODER_ABORTED'; $code = 1
                   }
               }
           }
