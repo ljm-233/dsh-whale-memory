@@ -67,7 +67,8 @@ export function scoreCase(row) {
       || !Array.isArray(row.readFiles) || row.readFiles.some(path => !member(files, path))
       || typeof row.gitVerified !== 'boolean'
       || !Array.isArray(row.requests)
-      || row.requests.some(req => !req || usageFields.some(k => req[k] != null && !count(req[k])))
+      || row.requests.some(req => !req || typeof req !== 'object' || Array.isArray(req)
+        || usageFields.some(k => req[k] != null && !count(req[k])))
       || (row.firstToolMs != null && (!count(row.firstToolMs) || row.toolCalls === 0))) {
     throw new Error('Invalid normalized acceptance row')
   }
