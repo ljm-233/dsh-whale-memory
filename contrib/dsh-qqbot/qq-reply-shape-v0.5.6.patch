@@ -666,10 +666,10 @@ index 0000000..d76fee3
 +});
 diff --git a/src/transport/whale-shape.ts b/src/transport/whale-shape.ts
 new file mode 100644
-index 0000000..fe83db0
+index 0000000..8631dbc
 --- /dev/null
 +++ b/src/transport/whale-shape.ts
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,66 @@
 +import type { ChatScope, ReplyTarget } from '../types.ts';
 +
 +export type ShapePolicy = (scope: ChatScope) => boolean;
@@ -691,7 +691,24 @@ index 0000000..fe83db0
 +}
 +
 +export function plainReply(text: string): string {
-+  return text.replace(boundary, '\n').trim();
++  // Only closed Markdown fences protect literal marker lines.
++  const fences = /(?:^|\n) {0,3}(`{3,}|~{3,})([^\r\n]*)(?=\r?\n|$)/gu;
++  let open: { start: number; mark: string } | undefined;
++  let cursor = 0, outside = '';
++  for (const match of text.matchAll(fences)) {
++    const [line, mark, tail] = match;
++    if (mark === undefined || tail === undefined) continue;
++    if (!open) {
++      if (mark[0] !== '`' || !tail.includes('`'))
++        open = { start: match.index + (line.startsWith('\n') ? 1 : 0), mark };
++    } else if (mark[0] === open.mark[0] && mark.length >= open.mark.length && /^[ \t]*$/u.test(tail)) {
++      const end = match.index + line.length;
++      outside += text.slice(cursor, open.start).replace(boundary, '\n') + text.slice(open.start, end);
++      cursor = end;
++      open = undefined;
++    }
++  }
++  return (outside + text.slice(cursor).replace(boundary, '\n')).trim();
 +}
 +
 +function maskInlineCode(text: string): string {
