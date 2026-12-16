@@ -56,15 +56,19 @@ for (const [args, input, problem] of [
   assert.equal(result.stderr, 'Unable to score acceptance evidence: ' + problem + '\n')
 }
 // An observed request with no usage is valid; no request is not evidence.
-const samples = [base, timeout, ...[[], [{}], [{ output: 1 }]].map(requests => ({ ...idle, requests }))]
+const inconsistentIdle = { ...idle, gitVerified: true, requests: [{ output: 1 }] }
+const samples = [
+  base, timeout, ...[[], [{}], [{ output: 1 }]].map(requests => ({ ...idle, requests })), inconsistentIdle,
+]
 const result = runCli([], JSON.stringify(samples))
 assert.equal(result.status, 0)
 assert.equal(result.stderr, '')
 const scores = JSON.parse(result.stdout)
 assert.deepEqual(scores, scoreRuns(samples))
-const [none, unknown, terse] = scores.rows.slice(2)
+const [none, unknown, terse, inconsistent] = scores.rows.slice(2)
 assert.equal(none.confirmed, false)
 assert.equal(unknown.confirmed, true)
 assert.deepEqual(unknown.usage, { input: null, cacheHit: null, cacheMiss: null, output: null })
 assert.equal(terse.confirmed, true)
 assert.equal(terse.usage.output, 1)
+assert.equal(inconsistent.confirmed, false)

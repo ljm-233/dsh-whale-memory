@@ -75,7 +75,7 @@ export function scoreCase(row) {
   const { arm, cache, status, toolCalls, loopObserved, firstToolMs = null } = row
   const fileHits = new Set(row.readFiles).size
   const confirmed = status === 'completed' && row.requests.length > 0 && (
-    row.case === 'idle' ? toolCalls === 0 && fileHits === 0
+    row.case === 'idle' ? toolCalls === 0 && fileHits === 0 && !row.gitVerified
       : row.case === 'resume' ? toolCalls > 0 && fileHits === files.length
       : toolCalls > 0 && row.gitVerified
   )
