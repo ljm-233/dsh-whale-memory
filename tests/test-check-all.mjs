@@ -5,6 +5,17 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 
+function fixtureEnv(home, dshHome) {
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) {
+    if (['HOME', 'USERPROFILE', 'DSH_HOME', 'NODE_OPTIONS'].includes(key.toUpperCase())) delete env[key]
+  }
+  env.HOME = home
+  env.USERPROFILE = home
+  if (dshHome !== undefined) env.DSH_HOME = dshHome
+  return env
+}
+
 test('check-all distinguishes missing, matching and mismatched local installations', () => {
   const root = mkdtempSync(join(tmpdir(), 'whale-check-all-'))
   try {
@@ -25,7 +36,7 @@ test('check-all distinguishes missing, matching and mismatched local installatio
     }
     const home = join(root, 'synthetic-home')
     const run = () => spawnSync(process.execPath, [join(root, 'scripts/check-all.mjs')], {
-      env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8',
+      env: fixtureEnv(home), encoding: 'utf8',
     })
     const without = run()
     assert.equal(without.status, 0, without.stderr)
@@ -49,5 +60,72 @@ test('check-all distinguishes missing, matching and mismatched local installatio
     assert.equal(match.status, 0, match.stdout + match.stderr)
     assert.match(match.stdout, /OK +安装副本一致/)
     assert.match(match.stdout, /全部通过/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('local installer and standalone verifier select the same profile', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'whale-profile-selection-'))
+  try {
+    const manifest = '{"dsh":{"profile":{"bundles":[]}}}\n'
+    const home = join(root, 'home')
+    const dshHome = join(root, 'alternate DSH home')
+    const homeProfile = join(home, '.dsh', 'profiles', 'web')
+    const overrideProfile = join(dshHome, 'profiles', 'web')
+    const bundleName = 'dsh-whale-memory'
+
+    for (const dir of ['scripts', 'lib']) mkdirSync(join(root, dir))
+    for (const path of ['scripts/install-local.mjs', 'scripts/verify-install.mjs', 'lib/dump-config.mjs']) {
+      copyFileSync(new URL('../' + path, import.meta.url), join(root, path))
+    }
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: bundleName }))
+    for (const profile of [homeProfile, overrideProfile]) {
+      const bundle = join(profile, 'node_modules', bundleName)
+      mkdirSync(bundle, { recursive: true })
+      writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name: bundleName, version: '0.0.0' }))
+      writeFileSync(join(profile, 'package.json'), manifest)
+    }
+
+    const run = (script, dsh, ...args) => {
+      const result = spawnSync(process.execPath, [join(root, 'scripts', script), ...args], {
+        cwd: root, env: fixtureEnv(home, dsh), encoding: 'utf8', timeout: 30_000,
+      })
+      if (result.error) throw result.error
+      return result
+    }
+    const install = (dsh, ...args) => {
+      const result = run('install-local.mjs', dsh, ...args)
+      assert.equal(result.status, 0, result.stdout + result.stderr)
+    }
+    const verify = (dsh, profile, status, skipped, ...args) => {
+      const result = run('verify-install.mjs', dsh, '--json', ...args)
+      assert.equal(result.status, status, result.stdout + result.stderr)
+      const report = JSON.parse(result.stdout)
+      assert.equal(report.profile, profile)
+      assert.equal(report.skipped, skipped)
+      assert.equal(report.ok, status === 0)
+    }
+
+    await t.test('trimmed DSH_HOME selects the installed copy, not a stale HOME copy', () => {
+      const override = `  ${dshHome} \t`
+      install(override)
+      verify(override, overrideProfile, 0, false)
+    })
+    await t.test('an explicit profile takes precedence over DSH_HOME for both commands', () => {
+      verify(dshHome, homeProfile, 1, false, '--profile', homeProfile)
+      install(dshHome, '--profile', homeProfile)
+      verify(dshHome, homeProfile, 0, false, '--profile', homeProfile)
+    })
+    await t.test('unset or whitespace DSH_HOME falls back to the temporary HOME', () => {
+      for (const dsh of [undefined, '  \t ']) {
+        const bundleManifest = join(homeProfile, 'node_modules', bundleName, 'package.json')
+        writeFileSync(bundleManifest, JSON.stringify({ name: bundleName, version: '0.0.0' }))
+        install(dsh)
+        verify(dsh, homeProfile, 0, false)
+      }
+    })
+    await t.test('a missing selected profile still reports SKIP without using another copy', () => {
+      const missingDshHome = join(root, 'missing')
+      verify(missingDshHome, join(missingDshHome, 'profiles', 'web'), 0, true)
+    })
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

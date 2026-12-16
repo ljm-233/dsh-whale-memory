@@ -24,7 +24,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, r
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isSourceBackup, PACKAGES, verifyInstall } from './verify-install.mjs'
+import { defaultInstallProfileDir, isSourceBackup, PACKAGES, verifyInstall } from './verify-install.mjs'
 import { loadLayerConfig } from '../lib/dump-config.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -93,7 +93,7 @@ if (flag('with-group-dump') && process.platform !== 'linux') {
   process.exit(2)
 }
 
-const profile = flagValue('profile') ?? join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'profiles', 'web')
+const profile = flagValue('profile') ?? defaultInstallProfileDir()
 
 
 if (!existsSync(join(profile, 'package.json'))) {

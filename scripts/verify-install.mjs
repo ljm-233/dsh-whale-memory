@@ -21,6 +21,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const here = fileURLToPath(import.meta.url)
 const root = dirname(dirname(here))
 
+/** 本地安装和校验共用的默认 profile；显式 --profile 由各入口优先处理。 */
+export function defaultInstallProfileDir() {
+  return join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'profiles', 'web')
+}
+
 /** 三个本地包：仓库目录 → 装进 node_modules 的名字。 */
 export const PACKAGES = [
   { dir: root, name: 'dsh-whale-memory' },
@@ -77,7 +82,7 @@ const stamp = (p) => {
  * @param {string} [profileDir] profile 目录
  * @returns {{profile:string, ok:boolean, skipped:boolean, reason?:string, packages:Array}}
  */
-export function verifyInstall(profileDir = join(homedir(), '.dsh', 'profiles', 'web'), {withCompanions = false} = {}) {
+export function verifyInstall(profileDir = defaultInstallProfileDir(), {withCompanions = false} = {}) {
   const result = { profile: profileDir, ok: true, skipped: false, packages: [] }
   if (!existsSync(join(profileDir, 'package.json'))) {
     return { ...result, skipped: true, reason: `不是 profile 目录：${profileDir}` }
