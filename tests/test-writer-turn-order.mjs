@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { listFacts, recentConflicts } from '../lib/core/facts.mjs'
+import { listFacts, recentConflicts, recordFact } from '../lib/core/facts.mjs'
 import { openMemory } from '../lib/core/schema.mjs'
+import { extractFacts } from '../lib/language.mjs'
 import { createWriter } from '../lib/writer.mjs'
 
 const before = '我叫深海小鲸甲'
@@ -161,4 +162,63 @@ test('a text collision with expired history in another space is not a same-space
   assert.deepEqual(facts('second-space'), [other])
   assert.deepEqual(facts(), [after])
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n, 3)
+})
+
+const noisyAssertions = [
+  '补充一下，我是在排查测试配置',
+  '顺便说一句，我是说测试不是部署',
+  '我是在排查测试配置',
+  '我在Windows回归测试',
+  '我用数据库副本跑它自己的记忆卡渲染',
+  '“我喜欢乌龙茶”',
+  '菲比说：我喜欢乌龙茶。',
+  '我喜欢乌龙茶，但这句话只是示例',
+  '我喜欢乌龙茶？',
+  '我喜欢乌龙茶?',
+  '我喜欢乌龙茶……',
+  '我喜欢乌龙茶但是这只是例句',
+  '我喜欢乌龙茶...',
+  '我叫你先等一下',
+  '我叫个外卖',
+  '我叫一名同事过来',
+  '我叫谁',
+  '我叫一杯咖啡',
+  '我叫醒了他',
+  '我叫救护车',
+  '我住在杭州吗',
+  '我住在杭州几天',
+  '我住在杭州还是上海',
+  '我喜欢今天的茶',
+  '我喜欢就试试',
+  '我喜欢哪种茶',
+  '我喜欢不喜欢喝茶',
+  '我爱不爱喝茶',
+  '我喜欢用独立副本来验证这些不容易复现的异常并记录每一次操作的完整步骤和最终的检查结果',
+]
+
+test('fact extraction keeps complete standalone facts and rejects contextual or truncated matches', () => {
+  for (const text of noisyAssertions) assert.deepEqual(extractFacts(text), [], text)
+  for (const [input, expected] of [
+    ['我叫小明', '我叫小明'],
+    ['我的名字是 Fubi。', '我的名字是 Fubi'],
+    ['我名字叫他山', '我名字叫他山'],
+    ['我住在杭州。', '我住在杭州'],
+    ['我喜欢茶', '我喜欢茶'],
+    ['我喜欢用独立副本来验证这些不容易复现的异常', '我喜欢用独立副本来验证这些不容易复现的异常'],
+  ]) assert.deepEqual(extractFacts(input), [expected], input)
+})
+
+test('writer retains chat and source evidence without automatically writing contextual snippets', async t => {
+  const { db, flush, facts } = fixture(t, async () => null)
+  const messages = [...noisyAssertions, '我喜欢茶']
+  for (const text of messages) await flush(text, 'default', 'fixture reply')
+  assert.deepEqual(facts(), ['我喜欢茶'])
+  assert.deepEqual(db.prepare('SELECT u FROM entries ORDER BY id').all().map(r => r.u), messages)
+  assert.deepEqual(
+    db.prepare("SELECT source FROM entry_evidence WHERE source_kind='user' ORDER BY entry_id").all().map(r => r.source),
+    messages,
+  )
+  const explicit = '这是一条通过显式 API 整理的规则'
+  recordFact(db, { text: explicit, space: 'default' })
+  assert.ok(facts().includes(explicit))
 })
