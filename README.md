@@ -7,7 +7,7 @@
 ## 给人：安装和验收
 
 1. **先选一个 DSH profile。** profile 是一组运行配置，不是 QQ 群。首次试用用独立 profile；升级现役前先停 DSH，备份实际记忆库和 profile，保留旧安装。不要两条鱼共用同一个 SQLite 文件。
-2. **只装记忆本体。** 确认启动 DSH 用的 Node 能加载 `node:sqlite`：运行 `node -e "require('node:sqlite'); console.log(process.version)"`。按 [安装与回退](INSTALL.md) 选对目标 profile 再装。群语料、主动消息和 QQ 连接器是另外的功能，不是使用记忆的前提。
+2. **只装记忆本体。** 插件接受 Node 22.19.0 起的 22.x，或 Node 24 及以上；还要符合 DSH 宿主要求。确认启动 DSH 用的 Node 能加载 `node:sqlite`：运行 `node -e "require('node:sqlite'); console.log(process.version)"`。按 [安装与回退](INSTALL.md) 选对目标 profile 再装。群语料、主动消息和 QQ 连接器是另外的功能，不是使用记忆的前提。
 3. **重启后核对结果。** 在已登录的 DSH Web 设置里打开「鲸娘记忆」。先看版本、当前空间和库是否指向预期位置，再用虚构内容试一轮。页面出现不代表读到了原库；换版本后条目突然变成零，先查路径，不要往空库继续写。
 
 默认库在 **当前 profile 的 `whale-memory/memory.db`**。自定义库看 `memoryPath`；它填的是目录，改路径后要重启。切换「空间」不会生成独立数据库，也不能替代每条鱼各用各库。动态记忆卡默认关闭，需要时再开；私有记忆工具按会话授权。向量服务是可选的，没开也能聊天和使用不依赖向量的功能。备份、浏览和开关在哪，见 [设置页说明](docs/settings-page.md)。
@@ -43,6 +43,8 @@
 | QQ 只收到一条 | 查最终正文有没有独立的 `‹分条›`，再查连接器版本和开关。先用假内容试，不贴真实私聊。 |
 
 维护者可从仓库根目录运行 `npm test` 和 `npm run test:portable`。提交问题时附上插件、DSH 和连接器的版本，以及脱敏后的复现步骤。不要上传 SQLite、完整会话、令牌或私密文件。想了解技术设计，读 [重写设计](docs/redesign.md) 和 [变更记录](CHANGELOG.md)。维护 CI 见 [跨平台验收](docs/ci.md)。可选插件另见 [群语料](corpus/README.md) 和 [主动消息](proactive/README.md)。
+
+历史条目里疑似混入提示文本时，见[历史注入前缀的只读预览](docs/injection-residue-preview.md)。预览只数候选，不据此清理记忆。
 
 ## 许可证
 

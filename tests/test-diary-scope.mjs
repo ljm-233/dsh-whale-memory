@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { Readable } from 'node:stream'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, linkSync, symlinkSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -109,6 +111,54 @@ test('two profiles isolate manual backfill and scheduled diaries from other spac
       assert.equal(shared.diaryAllowed(), false)
     } finally { heartbeat.dispose() }
   }
+})
+
+test('a missed diary is not a success; a later tick can write and failed backfill preserves it', async t => {
+  const { root, keep } = diaryFixture(t, 'whale-diary-empty-')
+  const config = { diary: { enabled: true, hour: 22 }, privateContextSessionIds: ['approved'], night: { enabled: false } }
+  const cfg = createConfigView({ config, profileDir: root })
+  const db = keep(openMemory({ ...cfg, config, space: cfg.activeSpace }))
+  cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
+  const day = '2026-12-31'
+  const source = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
+    .run('default', 'SYNTHETIC_SOURCE', '', +new Date(day + 'T10:00:00'))
+  db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(source.lastInsertRowid, 'approved')
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: +new Date(day + 'T21:49:00') })
+  const tick = async () => { t.mock.timers.tick(600000); await new Promise(setImmediate) }
+  const snapshot = () => [
+    db.prepare('SELECT * FROM scoped_diary').all(), db.prepare('SELECT * FROM diary_source_scope').all(),
+  ]
+  let calls = 0, writes = 0
+  const replies = [null, 'VALID_DIARY', '   ', null]
+  const diary = createDiary({
+    db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds,
+    diaryGeneration: cfg.diaryGeneration, bumpStat() { ++writes }, clamp,
+    askModel: async () => replies[calls++],
+  })
+  const heartbeat = createHeartbeat({ cfg, db, ...diary, nightly: {}, backupNow() {}, bumpStat() {} })
+  try {
+    await tick() // 21:59
+    assert.equal(calls, 0)
+    await tick() // 22:09, no model
+    assert.equal(calls, 1)
+    assert.equal(writes, 0)
+    assert.deepEqual(snapshot(), [[], []])
+    await tick() // 22:19, model available
+    const saved = snapshot()
+    assert.equal(saved[0][0].text, 'VALID_DIARY')
+    assert.equal(saved[1][0].approval, cfg.diaryApproval())
+    await tick()
+    assert.equal(calls, 2, 'valid diary suppresses further scheduled calls')
+    const failed = await diary.writeDiary(day, { force: true })
+    assert.deepEqual(failed, { written: false, day, reason: 'model-empty-or-unavailable' })
+    let allowed = true
+    const pending = diary.writeDiary(day, { force: true, requestAllowed: () => allowed })
+    allowed = false
+    assert.equal((await pending).reason, 'not-authorized', 'revocation takes precedence over an empty reply')
+    assert.equal(calls, 4)
+    assert.equal(writes, 1)
+    assert.deepEqual(snapshot(), saved)
+  } finally { heartbeat.dispose() }
 })
 
 test('pending diary entries remain cancelled across permission and space changes', async t => {
@@ -286,6 +336,97 @@ test('dedicated custom databases work independently; neither copies nor shared f
   assert.equal(connect('a',copyDir).cfg.diaryStatus(), 'store-owner-unverified')
 })
 
+test('reauthorized custom diary only uses its own still eligible messages', async t => {
+  const { root, keep } = diaryFixture(t, 'whale-diary-reauthorize-')
+  const { createWriterFor } = await import('../lib/domain/writer-wire.mjs')
+  const { createTurnRecorder } = await import('../lib/domain/turns.mjs')
+  const sid = 'shared-private-label', oldDay = '2026-03-11', day = '2026-03-12'
+  const at = date => +new Date(date + 'T12:00:00')
+  t.mock.timers.enable({ apis: ['Date'], now: at(day) })
+
+  function profile(name) {
+    const config = { instanceLabel: 'same name', memoryPath: join(root, 'stores', name, 'same-name'),
+      diary: { enabled: true, bindCustomStore: true }, privateContextSessionIds: [sid] }
+    const cfg = createConfigView({ config, profileDir: join(root, 'profiles', name) })
+    const db = keep(openMemory({ ...cfg, config, space: cfg.activeSpace }))
+    cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
+    assert.equal(cfg.diaryStatus(), 'ready')
+    db.prepare('INSERT INTO diary VALUES(?,?,?)').run(oldDay, 'LEGACY_' + name, at(oldDay))
+    db.prepare("INSERT INTO scoped_diary VALUES('default',?,?,?)").run(oldDay, 'SCOPED_' + name, at(oldDay))
+    db.prepare('INSERT INTO diary_source_scope VALUES(?,?)').run(oldDay, cfg.diaryApproval())
+    return { db, cfg, config }
+  }
+  const a = profile('a'), b = profile('b')
+  assert.notEqual(a.cfg.diaryApproval(), b.cfg.diaryApproval())
+  const aSource = a.db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
+    .run('default', 'AUTHORIZED_OTHER_STORE', '', at(oldDay)).lastInsertRowid
+  a.db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(aSource, sid)
+
+  const history = (db, date) => [
+    db.prepare('SELECT * FROM diary WHERE day=?').get(date),
+    db.prepare('SELECT * FROM scoped_diary WHERE day=?').get(date),
+    db.prepare('SELECT * FROM diary_source_scope WHERE day=?').get(date),
+  ]
+  const sources = db => db.prepare(`SELECT e.u, p.session_id FROM entries e
+    LEFT JOIN diary_entry_source p ON e.id=p.entry_id ORDER BY e.id`).all().map(row => [row.u, row.session_id])
+  const snapshotA = () => [
+    history(a.db, oldDay), history(a.db, day), sources(a.db),
+    a.db.prepare("SELECT v FROM meta WHERE k='diaryStoreOwnerV1'").get(),
+  ]
+  const beforeA = snapshotA()
+  const beforeB = history(b.db, oldDay)
+  const prompts = []
+  const diary = createDiary({ db: b.db, diaryApproval: b.cfg.diaryApproval, diarySessionIds: b.cfg.diarySessionIds,
+    diaryGeneration: b.cfg.diaryGeneration, bumpStat() {}, clamp,
+    async askModel(prompt) { prompts.push(prompt); return 'B_NEW_DIARY' },
+  })
+  let onEmbed
+  const writer = createWriterFor({ db: b.db, config: b.config, cfg: b.cfg, embed: async () => {
+    await onEmbed?.()
+    return []
+  }, bumpStat() {} })
+  const recorder = createTurnRecorder({ db: b.db, writer, cfg: b.cfg, associate: async () => {} })
+  const session = { id: sid, requestContext: () => ({ conversationKey: 'c2c:fixture' }) }
+  const sample = async text => {
+    recorder.handleSessionEvent(session, { type: 'user/message', data: { source: { kind: 'user' }, content: [{type:'text',text}] } })
+    await writer.flush(sid)
+  }
+  const approve = ids => {
+    b.config.privateContextSessionIds = ids
+    b.cfg.diaryConfigUpdated([['privateContextSessionIds']])
+  }
+
+  await sample('B_PREVIOUSLY_APPROVED')
+  // Backfill the older date separately: it must not have an eligible B message.
+  t.mock.timers.setTime(at(oldDay))
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  onEmbed = () => { started.resolve(); return release.promise }
+  const pending = sample('B_CANCELLED_INTAKE')
+  try {
+    await Promise.race([started.promise, pending.then(() => assert.fail('expected pending ordinary write'))])
+    approve([])
+    approve([sid])
+  } finally {
+    release.resolve()
+    await pending
+    onEmbed = undefined
+  }
+  assert.equal(b.cfg.diaryStatus(), 'ready')
+  assert.deepEqual(sources(b.db), [['B_PREVIOUSLY_APPROVED', sid], ['B_CANCELLED_INTAKE', null]])
+  assert.deepEqual(await diary.writeDiary(oldDay, {force:true}), { written: false, day: oldDay, reason: 'empty' })
+  assert.deepEqual(prompts, [])
+  assert.deepEqual(history(b.db, oldDay), beforeB)
+
+  t.mock.timers.setTime(at(day) + 1)
+  await sample('B_CURRENT_APPROVED')
+  assert.deepEqual(await diary.writeDiary(day, {force:true}), { written: true, day, text: 'B_NEW_DIARY' })
+  assert.equal(prompts.length, 1)
+  assert.deepEqual(prompts[0].split('\n').slice(1, -1), ['B_PREVIOUSLY_APPROVED', 'B_CURRENT_APPROVED'])
+  assert.equal(history(b.db, day)[1].text, 'B_NEW_DIARY')
+  assert.deepEqual(history(b.db, oldDay), beforeB)
+  assert.deepEqual(snapshotA(), beforeA, 'the other store must be unchanged on both dates')
+})
+
 test('a directory alias shares the correct owner only, including an NTFS junction', async t => {
   const { root, keep } = diaryFixture(t, '日记 隔离 #% ')
   const dir = join(root,'自定义 库 #%')
@@ -354,4 +495,135 @@ test('POSIX live hard link revokes an already bound diary handle', {skip:process
   // The live owner's check detects the alias without opening its pathname.
   assert.equal(a.diaryStatus(),'store-changed')
   assert.equal(a.diaryApproval(),'')
+})
+
+test('owner diary routes deny a mismatched custom store without changing either diary, then recover', async t => {
+  const { apply } = await import('../lib/index.mjs')
+  const { root } = diaryFixture(t, 'whale-diary-routes-')
+  const day = '2026-03-12', session = 'shared-session-label'
+  const profileDir = name => join(root, 'profiles', name)
+  const storeDir = name => join(root, 'stores', name, 'same-name')
+  const peers = ['a', 'b']
+  // /status probes the optional embedding service. Never contact it in this test.
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: false }))
+
+  function withDb(path, visit, readOnly = true) {
+    const db = new DatabaseSync(path, { readOnly })
+    try { return visit(db) } finally { db.close() }
+  }
+  const instanceId = name => withDb(join(profileDir(name), 'whale-memory', 'instance.db'),
+    db => db.prepare('SELECT id FROM instance_identity WHERE slot=1').get().id)
+  // Logical diary records and provenance, not SQLite/WAL bytes or unrelated plugin state.
+  const digest = name => withDb(join(storeDir(name), 'memory.db'), db => {
+    const binding = db.prepare("SELECT v FROM meta WHERE k='diaryStoreOwnerV1'").get()
+    const scope = db.prepare('SELECT * FROM diary_source_scope ORDER BY day').all()
+    assert.ok(binding?.v && scope.length === 1)
+    return createHash('sha256').update(JSON.stringify([
+      binding, scope, db.prepare('SELECT * FROM diary ORDER BY day').all(),
+      db.prepare('SELECT * FROM scoped_diary ORDER BY day').all(),
+      db.prepare('SELECT * FROM diary_entry_source ORDER BY entry_id').all(),
+      db.prepare('SELECT id,space,u,a,t FROM entries ORDER BY id').all(),
+    ])).digest('hex')
+  })
+
+  async function withProfile(profile, store, visit) {
+    const routes = new Map(), disposers = []
+    const calls = { prepared: 0, streamed: 0 }
+    const services = {
+      agents: { list: () => [{ session: { requestContext: () => ({ provider: 'fixture', model: 'fixture' }) } }] },
+      llm: { async prepareCall() {
+        calls.prepared++
+        return { config: {}, async *stream() {
+          calls.streamed++
+          yield { type: 'text-delta', text: 'FIXTURE_DIARY_' + profile }
+        } }
+      } },
+      webServer: { register(route) {
+        routes.set(route.path, route)
+        return () => routes.delete(route.path)
+      } },
+    }
+    const ctx = {
+      get: name => name === 'profileContext' ? { dir: profileDir(profile) } : undefined,
+      on() {},
+      effect(start) {
+        const end = start()
+        if (typeof end === 'function') disposers.push(end)
+        return end
+      },
+      inject(names, use) {
+        if (names.every(name => Object.hasOwn(services, name))) use({ ...ctx, ...services })
+      },
+    }
+    async function request(endpoint, method = 'GET') {
+      const route = routes.get('/dsh-whale-memory/' + endpoint)
+      assert.equal(route?.auth, 'required')
+      const req = Readable.from(method === 'POST' ? [JSON.stringify({ day })] : [])
+      Object.assign(req, { method, url: route.path })
+      const result = {}
+      await route.handler(req, {
+        writeHead(code) { result.status = code; return this },
+        end(body) { result.body = body === undefined ? undefined : JSON.parse(body) },
+      }, { principal: { kind: 'owner' } })
+      return result
+    }
+    try {
+      apply(ctx, {
+        instanceLabel: 'same name', memoryPath: storeDir(store), workspaceRoot: root,
+        preferencePath: join(profileDir(profile), 'PREFERENCE.md'), memoryCardEnabled: false, moodEnabled: false,
+        diary: { enabled: true, bindCustomStore: true }, privateContextSessionIds: [session], night: { enabled: false },
+      })
+      return await visit(request, calls)
+    } finally {
+      while (disposers.length) disposers.pop()()
+    }
+  }
+
+  const history = {}
+  for (const name of peers) {
+    await withProfile(name, name, async (request, calls) => {
+      const status = await request('status')
+      assert.equal(status.status, 200)
+      assert.equal(status.body.diaryStatus, 'ready')
+      assert.equal(status.body.diary, 0)
+      withDb(join(storeDir(name), 'memory.db'), db => {
+        const source = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
+          .run('default', 'FIXTURE_SOURCE_' + name, '', +new Date(day + 'T12:00:00'))
+        db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(source.lastInsertRowid, session)
+      }, false)
+      const written = await request('diary', 'POST')
+      assert.deepEqual(written, { status: 200, body: { day, written: true, text: 'FIXTURE_DIARY_' + name } })
+      assert.deepEqual(calls, { prepared: 1, streamed: 1 })
+      history[name] = await request('diary')
+      assert.equal(history[name].status, 200)
+      assert.equal(history[name].body.total, 1)
+      assert.equal(history[name].body.items[0].text, 'FIXTURE_DIARY_' + name)
+    })
+  }
+  const ids = peers.map(instanceId), before = peers.map(digest)
+  assert.notEqual(ids[0], ids[1])
+  await withProfile('b', 'a', async (request, calls) => {
+    const status = await request('status')
+    assert.equal(status.status, 200)
+    assert.equal(status.body.diaryStatus, 'store-owner-unverified')
+    assert.ok(!Object.hasOwn(status.body, 'diary') && !Object.hasOwn(status.body.stats, 'diary'))
+    assert.ok(!/FIXTURE_(?:SOURCE|DIARY)_[ab]/.test(JSON.stringify(status.body)), 'unexpected diary or source text')
+    for (const method of ['GET', 'POST']) {
+      assert.deepEqual(await request('diary', method), { status: 403, body: undefined })
+    }
+    assert.deepEqual(calls, { prepared: 0, streamed: 0 })
+  })
+  assert.deepEqual(peers.map(instanceId), ids)
+  assert.deepEqual(peers.map(digest), before)
+  await withProfile('b', 'b', async (request, calls) => {
+    const status = await request('status')
+    assert.equal(status.status, 200)
+    assert.equal(status.body.diaryStatus, 'ready')
+    assert.equal(status.body.diary, 1)
+    assert.equal(status.body.stats.diary, 1)
+    assert.deepEqual(await request('diary'), history.b)
+    assert.deepEqual(calls, { prepared: 0, streamed: 0 })
+  })
+  assert.deepEqual(peers.map(instanceId), ids)
+  assert.deepEqual(peers.map(digest), before)
 })

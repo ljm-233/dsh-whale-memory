@@ -7,7 +7,7 @@
 | 一 | 实时会话 | 每轮开口前把记忆卡塞进上下文 | 无文件（内存 + `memory.db` 查询） | `lib/index.mjs` 注入链 |
 | 二 | 自动落盘 | 群聊增量导成按天的人读日志 | `~/.dsh/miyu/logs/全量-YYYY-MM-DD.md` + `logs/.last-id` | `scripts/dump-group.mjs` + `dsh-group-dump.timer` |
 | 三 | 周记 | 一周拢一份：几天、多少条、谁话多、我干了啥 | `~/.dsh/miyu/diary/周记-YYYY-Www.md` | `scripts/weekly-digest.mjs`（手动/自定 timer） |
-| 四 | 全量 | 真正可查的底账：条目、事实、证据、向量 | `~/.dsh/whale-memory/memory.db` | 插件本体（`lib/*`）、`ruminate.js`、`scripts/memory-tidy.mjs` |
+| 四 | 全量 | 真正可查的底账：条目、事实、证据、向量 | 当前 profile 的 `whale-memory/memory.db` 或配置的 `memoryPath` 所在库 | 插件本体（`lib/*`）、`ruminate.js`、`scripts/memory-tidy.mjs` |
 
 ## 一、实时会话（每轮）
 
@@ -44,11 +44,11 @@
 
 - `memory.db`：`entries`（结论）+ `entry_evidence`（原始出处）+ 事实表 + FTS + 向量列。
 - 相关命令：
-  - `node scripts/memory-tidy.mjs` 补向量、抬/压热区（会先强制备份）
+  - `node scripts/memory-tidy.mjs --db "./synthetic.snapshot.db" --dry-run`：只读预览库务整理。`--db` 必填，可传以 `.db` 结尾的文件或含 `memory.db` 的目录；未确认目标时不要执行。显式指定的整理阈值必须是有限数字。不从 `memoryPath` 猜库，也不回退到独立默认库。用 `npm run tidy -- --db …` 时同样要显式指定。
   - `node ruminate.js` 定期联想
   - `node scripts/export-memory.mjs` 导出人读副本
-  - 备份：`lib/backup.mjs`（`VACUUM INTO` + 当场校验 + 轮转），**没有单独的命令行**——
-    插件内每 6 小时自查一次要不要备，`node scripts/memory-tidy.mjs` 真跑之前也会强制备一份；
+  - 备份：`lib/core/backup.mjs`（`VACUUM INTO` + 当场校验 + 轮转），**没有单独的命令行**——
+    插件内每 6 小时自查一次要不要备；手动库务整理在写入前也会强制备一份。
     想立刻备一份：`curl -X POST http://127.0.0.1:3080/dsh-whale-memory/backups`（同地址 GET 看现有几份、放在哪）
 
 ## 设置项（设置页「鲸娘记忆 → 自动落盘 / 周记」）

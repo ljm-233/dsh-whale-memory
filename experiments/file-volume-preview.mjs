@@ -17,7 +17,8 @@ function hasPlainFinalPointer(input, start) {
   if (lf >= 0 && lf !== input.length - 1) return false
   const end = lf < 0 ? input.length : lf - Number(input[lf - 1] === 13)
   const line = input.toString('utf8', start, end)
-  return line.length > 0 && !/^[\s<#>~\x60]|[\r\0]|^(?:[-+*]|[0-9]+[.)])[ \t]|^(?:[-*_][ \t]*){3,}$/.test(line)
+  const bareListMarker = /^(?:[-+*]|[0-9]{1,9}[.)])$/.test(line)
+  return line.length > 0 && !bareListMarker && !/^[\s<#>~\x60]|[\r\0]|^(?:[-+*]|[0-9]+[.)])[ \t]|^(?:[-*_][ \t]*){3,}$/.test(line)
 }
 
 export function previewVolumes(input, { month, style, keepArchivePointer = false } = {}) {
@@ -30,8 +31,11 @@ export function previewVolumes(input, { month, style, keepArchivePointer = false
   let fence
   let direction = 0
   let previousDate
+  let previousPlainLine = false
   for (let start = 0; start < input.length;) {
     const lineStart = start
+    const afterPlainLine = previousPlainLine
+    previousPlainLine = false
     const lf = input.indexOf(10, start)
     const end = lf < 0 ? input.length : lf
     start = lf < 0 ? input.length : lf + 1
@@ -55,6 +59,11 @@ export function previewVolumes(input, { month, style, keepArchivePointer = false
       break
     }
     if (/^ {0,3}</.test(line) || (lineStart === 0 && line.trim() === '---')) return invalid('unsupported-markdown')
+    // A Setext underline can start a peer section at the preceding line.
+    // Its range is ambiguous in this deliberately restricted preview format.
+    if (previousDate && afterPlainLine && /^ {0,3}(?:-+|=+)[ \t]*$/.test(line)) return invalid('unsupported-markdown')
+    // An indented peer heading could be independent or nested in a list.
+    if (previousDate && style === 'heading' && /^ {1,3}#{1,2}(?:[ \t]|$)/.test(line)) return invalid('unsupported-markdown')
     const selected = markers[style].exec(line)
     const alternate = markers[style === 'heading' ? 'bullet' : 'heading'].exec(line)
     if (alternate && dateLike.test(line.slice(alternate[0].length))) return invalid('mixed-markers')
@@ -63,10 +72,13 @@ export function previewVolumes(input, { month, style, keepArchivePointer = false
       // An explicit peer section with no date starts material kept in the main file.
       // A peer list item is indistinguishable from part of the preceding item;
       // do not offer a partial plan for that ambiguous format.
-      if (previousDate && style === 'bullet' && /^[-+*][ \t]+/.test(line)) return invalid('undated-peer-item')
+      if (previousDate && style === 'bullet' && /^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/.test(line)) return invalid('undated-peer-item')
       if (previousDate && (style === 'heading' ? /^#{1,2}(?:[ \t]|$)/ : /^#{1,6}(?:[ \t]|$)/).test(line)) {
         if (entries.length >= MAX_ENTRIES) return invalid('too-many-entries')
         entries.push({ start: lineStart, date: null })
+      } else if (/^ {0,3}\S/.test(line) &&
+                 !/^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|(?:[-*_][ \t]*){3,}$)/.test(line)) {
+        previousPlainLine = true
       }
       continue
     }

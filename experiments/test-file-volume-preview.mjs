@@ -198,6 +198,47 @@ test('opted-in archive pointer keeps only its exact terminal footer, preserving 
   }
 })
 
+test('rejects numbered or undated top-level peers in a bullet preview', () => {
+  const options = { ...pointerOptions, style: 'bullet' }
+  const old = '- 2026-11-30 合成旧条目\n'
+  const current = '- 2026-12-01 合成当月条目\n'
+  const pointer = POINTER_MARKER + '\n更早的合成记录见 [示例](synthetic.md)'
+  const unavailable = { status: 'unavailable', reason: 'undated-peer-item' }
+  for (const marker of ['1.', '1)', '-', '+', '*']) {
+    const peer = marker + ' 合成无日期顶格条目\n'
+    const input = Buffer.from(old + '\n' + peer + '\n' + current + pointer)
+    assert.deepEqual(previewVolumes(input, options), unavailable, marker)
+  }
+
+  const datedPeer = '1. 2026-11-30 合成顶格编号事项\n'
+  assert.deepEqual(previewVolumes(Buffer.from(old + '\n' + datedPeer + '\n' + current + pointer), options),
+    unavailable, 'a date does not turn a numbered peer into a supported date format')
+
+  const oldWithNested = old + '  1. 合成附注\n'
+  const input = Buffer.from(oldWithNested + current + pointer)
+  const result = verify(input, options, [['2026-11', oldWithNested], ['keep', current + pointer]])
+  assert.deepEqual(result.undatedRanges, [{
+    start: Buffer.byteLength(oldWithNested + current), end: input.length, kind: 'archive-pointer',
+  }])
+})
+
+test('keeps every byte when LF and CRLF share a document with a terminal archive pointer', () => {
+  const preamble = '# 合成🫧账本\r\n'
+  const old = '## 2026-11-30 合成旧事项\n这条写到 2026-12-01 凌晨\r\n'
+  const current = '## 2026-12-01 合成当月事项\r\n当天正文\n'
+  const pointer = POINTER_MARKER + '\r\n更早的合成记录见 [样例](synthetic.md) 🫧'
+  const input = Buffer.from(preamble + old + current + pointer)
+  const before = Buffer.from(input)
+  const result = verify(input, pointerOptions, [
+    ['keep', preamble], ['2026-11', old], ['keep', current + pointer],
+  ])
+  assert.deepEqual(input, before)
+  assert.deepEqual(result.undatedRanges, [
+    { start: 0, end: Buffer.byteLength(preamble), kind: 'preamble' },
+    { start: Buffer.byteLength(preamble + old + current), end: input.length, kind: 'archive-pointer' },
+  ])
+})
+
 test('archive pointer remains visible when adjacent keep ranges coalesce', () => {
   const current = '## 2026-12-01 合成🫧\r\n'
   const pointer = POINTER_MARKER + '\r\n合成归档入口'
@@ -220,6 +261,21 @@ test('marker is not inferred from bare prose or recognized inside fenced example
   ]).undatedRanges, [])
 })
 
+test('archive pointer rejects empty list items without rejecting plain text', () => {
+  const prior = '## 2026-11-30 合成旧条目\n\n'
+  const marker = POINTER_MARKER + '\n'
+  const unavailable = { status: 'unavailable', reason: 'invalid-archive-pointer' }
+  for (const eol of ['', '\n', '\r\n']) {
+    for (const footer of ['-', '+', '*', '1.', '1)']) {
+      assert.deepEqual(previewVolumes(Buffer.from(prior + marker + footer + eol), pointerOptions), unavailable)
+    }
+    for (const footer of ['-foo', '1.foo']) {
+      const pointer = marker + footer + eol
+      verify(Buffer.from(prior + pointer), pointerOptions, [['2026-11', prior], ['keep', pointer]])
+    }
+  }
+})
+
 test('invalid explicit archive-pointer layouts return no partial plan', () => {
   const prefix = '## 2026-11-30 合成\r\n' + POINTER_MARKER + '\r\n'
   const unavailable = { status: 'unavailable', reason: 'invalid-archive-pointer' }
@@ -234,4 +290,67 @@ test('invalid explicit archive-pointer layouts return no partial plan', () => {
   assert.deepEqual(previewVolumes(Buffer.from(prefix + '合成'), { ...pointerOptions, keepArchivePointer: 'true' }), {
     status: 'unavailable', reason: 'select-keep-archive-pointer',
   })
+})
+
+
+test('does not archive an unrecognized Setext peer heading with a dated entry', () => {
+  const options = { month: '2026-12', style: 'heading' }
+  for (const underline of ['---', '===']) {
+    for (const eol of ['\n', '\r\n']) {
+      const old = ['## 2026-11-30 旧事项', '旧事项正文', ''].join(eol)
+      const undated = ['不能并入旧卷的小节', underline, '独立正文'].join(eol)
+      const input = Buffer.from(old + undated + eol + '## 2026-12-01 新事项')
+      assert.deepEqual(previewVolumes(input, options),
+        { status: 'unavailable', reason: 'unsupported-markdown' })
+    }
+  }
+  const separator = Buffer.from('## 2026-11-30 旧事项\n旧事项正文\n\n---\n## 2026-12-01 新事项')
+  assert.equal(previewVolumes(separator, options).status, 'preview')
+  const fenced = Buffer.from('## 2026-11-30 旧事项\n~~~md\n合成标题\n---\n~~~\n## 2026-12-01 新事项')
+  assert.equal(previewVolumes(fenced, options).status, 'preview')
+})
+
+test('rejects ambiguous indented peer headings in heading previews', () => {
+  const options = { month: '2026-12', style: 'heading' }
+  const unavailable = { status: 'unavailable', reason: 'unsupported-markdown' }
+  for (const eol of ['\n', '\r\n']) {
+    const old = ['## 2026-11-30 合成旧条目', '旧条目正文', '', ''].join(eol)
+    const current = '## 2026-12-01 合成新条目'
+    for (const indent of [' ', '  ', '   ']) {
+      for (const heading of ['# 合成无日期小节', '## 合成无日期小节', '## 2026-12-01 合成日期段']) {
+        const peer = [indent + heading, '应留在主卷的正文', '', ''].join(eol)
+        assert.deepEqual(previewVolumes(Buffer.from(old + peer + current), options), unavailable)
+      }
+    }
+    const nested = ['- 合成列表', '', '  ## 合成列表内标题', '  列表正文', '', ''].join(eol)
+    assert.deepEqual(previewVolumes(Buffer.from(old + nested + current), options), unavailable)
+  }
+})
+
+test('keeps flush peer headings and does not mistake literal or deeper headings for peers', () => {
+  const options = { month: '2026-12', style: 'heading' }
+  for (const eol of ['\n', '\r\n']) {
+    const old = ['## 2026-11-30 合成旧条目', '', ''].join(eol)
+    const undated = ['## 合成无日期小节', '保留在主卷', '', ''].join(eol)
+    const current = '## 2026-12-01 合成新条目'
+    for (const lines of [
+      ['~~~markdown', '  ## 合成围栏内容', '~~~'],
+      ['    ## 合成缩进代码', '      ## 合成更深的缩进代码'],
+      ['>   ## 合成引用内标题', '> 引用正文'],
+      ['  ### 合成附属标题', '附属正文'],
+    ]) {
+      const prior = old + [...lines, '', ''].join(eol)
+      const result = verify(Buffer.from(prior + undated + current), options, [
+        ['2026-11', prior], ['keep', undated + current],
+      ])
+      assert.deepEqual(result.undatedRanges, [{
+        start: Buffer.byteLength(prior), end: Buffer.byteLength(prior + undated), kind: 'section',
+      }])
+    }
+    const bullet = ['- 2026-11-30 合成旧条目', '  ## 合成列表内标题', '', ''].join(eol)
+    const currentBullet = '- 2026-12-01 合成新条目'
+    verify(Buffer.from(bullet + currentBullet), { ...options, style: 'bullet' }, [
+      ['2026-11', bullet], ['keep', currentBullet],
+    ])
+  }
 })

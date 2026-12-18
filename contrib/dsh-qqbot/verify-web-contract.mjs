@@ -13,6 +13,26 @@ runInNewContext(readFileSync(process.argv[3],'utf8'), {
   window:{__ModuleLoader__:{load:({factory})=>{client=factory(id=>id==='react'?{createElement(){}}:undefined)}}},
 });
 const {splitBodyNode,qqInputNode,ordinaryQqNode}=client.__test;
+
+const {plainReply,shapeParts}=await load('lib/transport/whale-shape.js');
+const codeFence='代码示例：\n```txt\n前文\n‹分条›\n后文\n```';
+const fencedMarkerCases=[
+  ['closed fence',codeFence,codeFence],
+  ['external delimiter','甲\n‹分条›\n'+codeFence,'甲\n\n'+codeFence],
+  ['unfinished fence','代码：\n```txt\n‹分条›\n后文','代码：\n```txt\n\n后文'],
+  ['inline literal','标记是 `‹分条›`。','标记是 `‹分条›`。'],
+];
+for (const [name,text,fallback] of fencedMarkerCases) {
+  assert.equal(shapeParts(text,'auto',420),undefined,name);
+  assert.equal(plainReply(text),fallback,name);
+  const event=(type,data)=>({type,data:{turn:1,...data}});
+  const location={kind:'turn',turn:{turn:1}};
+  let state=splitBodyNode.start(null,{event:event('turn/start',{})});
+  state=splitBodyNode.update({state},{event:event('assistant/message',{message:{content:[{type:'text',text}]}}),location});
+  state=splitBodyNode.update({state},{event:event('turn/end',{reason:{kind:'completed'}}),location});
+  assert.equal(splitBodyNode.buildViewNode({key:'k',id:'1',state}),null,name);
+}
+
 const config={messageHandlingMode:'queue',appId:'synthetic-app',textChunkLimit:420,streaming:true};
 const logger={info(){},warn(){},debug(){},error(){}};
 for (const [group,scope] of [[true,'group'],[false,'c2c']]) {

@@ -1,4 +1,4 @@
-# 在 Windows 上起向量服务
+﻿# 在 Windows 上起向量服务
 #
 # 用法（PowerShell）：
 #   .\scripts\run-embed.ps1
