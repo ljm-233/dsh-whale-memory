@@ -55,6 +55,18 @@ PowerShell 同样可用，路径参数替换为你的实际 profile 目录。默
 
 `selfcheck.lastRun` 记录当前空间最近一次成功夜班的开始时间，不是完成时刻。它不能判断是否正在备份，也不报告回拨；怀疑回拨时，以主机的时钟和时区记录为准。缺少失败或完成回执时，先记为待确认，不等于备份已经卡住。
 
+### 在已核对的库副本上预览整理
+
+先核对目标 profile 和它配置的 `memoryPath`，再选用合成库或获准用于测试的库副本，不要拿旧副本判断当前库是否缺记录。从源码根目录运行（路径换成已核对的副本）：
+
+```sh
+npm run tidy -- --db "/path/to/review-copy/memory.db" --dry-run
+```
+
+即使预览也必须给 `--db`；它接受以小写 `.db` 结尾的文件，或包含 `memory.db` 的目录，不会自动读取 `memoryPath` 来找库。可用 `--config` 读取指定 profile 的整理阈值；它不决定要打开哪份库。
+
+`--dry-run` 以只读方式打开 SQLite，不写库，但可能把缺少向量的条目文本交给向量服务。该服务默认在本机；预览前确认 `EMBED_URL` 未指向未获准的服务，有疑问就只用合成库。
+
 ### 开发时检查运行中的 Web 插件
 
 **Linux / macOS 完整检查**：在源码检出里运行 `bash scripts/verify.sh`，需要 Bash、Node.js
