@@ -228,6 +228,8 @@ window.__ModuleLoader__.load({
         fields: [
           { tier: 'core', path: ['budgetChars'], label: '注入字符上限（字）', kind: 'int', min: 50, max: 50000, desc: '整张记忆卡的硬预算',
             long: '整张记忆卡的硬预算，超了先砍联想再砍热区。' },
+          { tier: 'core', path: ['rulesMaxChars'], label: '硬规矩正文上限（字）', kind: 'int', min: 1000, max: 2000, desc: '仅限制硬规矩正文，不占动态记忆卡预算',
+            long: '默认 1000。只影响此插件实例下一次渲染提示词，不改变规矩文件或已发送的内容。' },
           { tier: 'core', path: ['space'], label: '当前空间', kind: 'string', desc: '切换后建议开新会话',
             long: '空间约束新的落库与检索。已经进入旧会话的内容不会撤回。' },
           { tier: 'core', path: ['recentPairs'], label: '热区保留轮数（轮）', kind: 'int', min: 0, max: 100, desc: '最近几轮原样带着',
