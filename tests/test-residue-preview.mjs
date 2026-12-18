@@ -2,20 +2,43 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { GENERATED_INPUT_PREFIXES } from '../lib/domain/generated-input.mjs'
 
 const tool = fileURLToPath(new URL('../scripts/preview-injection-residue.mjs',import.meta.url))
-const invoke=(p,space='default')=>spawnSync(process.execPath,[tool,'--snapshot',p,'--space',space],{encoding:'utf8'})
+const run = (...args) => spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8' })
+const invoke = (p, space = 'default') => run('--snapshot', p, '--space', space)
+
+function fixture(t) {
+  const tmp = mkdtempSync(join(tmpdir(), 'residue-preview-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const dir = join(tmp, '有 空格')
+  mkdirSync(dir)
+  return { dir, p: join(dir, 'snapshot.db') }
+}
+
+function detachedFixture(t) {
+  const { dir, p } = fixture(t)
+  const db = new DatabaseSync(p)
+  try {
+    db.exec('CREATE TABLE entries(u TEXT,a TEXT,space TEXT);')
+    db.prepare('INSERT INTO entries VALUES (?,?,?)').run(GENERATED_INPUT_PREFIXES[0] + 'fixture', 'reply', 'default')
+  } finally { db.close() }
+  return { dir, p, before: readFileSync(p) }
+}
+
+function assertRefuses(r, reason) {
+  assert.ifError(r.error)
+  assert.equal(r.status, 1, r.stderr)
+  assert.equal(r.stdout, '')
+  assert.match(r.stderr, reason)
+}
 
 test('preview counts candidates, preserves replies and scopes without exposing bodies', t => {
-  const tmp=mkdtempSync(join(tmpdir(),'residue-preview-'))
-  t.after(()=>rmSync(tmp,{recursive:true,force:true}))
-  const dir=join(tmp,'有 空格'); mkdirSync(dir)
-  const p=join(dir,'snapshot.db')
+  const { p } = fixture(t)
   const db=new DatabaseSync(p)
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE entries(u TEXT,a TEXT,space TEXT);')
   const insert=db.prepare('INSERT INTO entries VALUES (?,?,?)')
@@ -49,9 +72,43 @@ test('preview counts candidates, preserves replies and scopes without exposing b
   })
   assert.deepEqual(readFileSync(p),before)
   assert.deepEqual(readdirSync(dirname(p)),['snapshot.db'])
-  writeFileSync(p+'-wal','fixture—not a detached snapshot')
-  const unsafe=invoke(p)
-  assert.equal(unsafe.status,1)
-  assert.match(unsafe.stderr,/附属文件/)
-  assert.deepEqual(readFileSync(p),before)
+})
+
+for (const suffix of ['-wal', '-shm', '-journal']) {
+  test('preview refuses a snapshot with a ' + suffix + ' sidecar', t => {
+    const { dir, p, before } = detachedFixture(t)
+    const sidecar = p + suffix
+    const marker = Buffer.from('fixture sidecar: ' + suffix)
+    writeFileSync(sidecar, marker)
+    assertRefuses(invoke(p), /附属文件/)
+    assert.deepEqual(readFileSync(p), before)
+    assert.deepEqual(readFileSync(sidecar), marker)
+    assert.deepEqual(readdirSync(dir).sort(), ['snapshot.db', 'snapshot.db' + suffix])
+  })
+}
+
+test('preview refuses a final-component file symlink to a detached snapshot', t => {
+  const { dir, p, before } = detachedFixture(t)
+  const link = join(dir, 'snapshot-link.db')
+  try { symlinkSync(p, link, 'file') }
+  catch (error) {
+    // Windows file symlinks may require Developer Mode or an elevated token.
+    if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(error.code)) {
+      t.skip('Windows runner cannot create a file symlink: ' + error.code)
+      return
+    }
+    throw error
+  }
+  assertRefuses(invoke(link), /不能是链接/)
+  assert.deepEqual(readFileSync(p), before)
+  assert.deepEqual(readdirSync(dir).sort(), ['snapshot-link.db', 'snapshot.db'])
+})
+
+test('preview requires both an explicit snapshot and space', t => {
+  const { dir, p, before } = detachedFixture(t)
+  for (const args of [['--space', 'default'], ['--snapshot', p]]) {
+    assertRefuses(run(...args), /用法：/)
+    assert.deepEqual(readFileSync(p), before)
+    assert.deepEqual(readdirSync(dir), ['snapshot.db'])
+  }
 })
