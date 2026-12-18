@@ -8,6 +8,7 @@ import { createCompactionHandover, HANDOVER_COMMAND } from '../lib/surface/compa
 import { isAmbiguousHandover } from '../lib/domain/compaction-handover.mjs'
 
 const id='session-01234567-abcd'
+const grant = (...ids) => Object.freeze(ids)
 const row=(seq,type,data)=>({seq,type,data})
 const transaction=(seq,compactionId)=>[
  row(seq,'compaction/summary',{compactionId,shadowedRange:{start:1,end:2}}),
@@ -57,7 +58,7 @@ test('zero registered reads do not consume the current compaction',async t=>{
  const {workspaceRoot,user,run}=fixture(t)
  const guide=join(workspaceRoot,'guide.md')
  rmSync(guide)
- const grant=[id]
+ const grant=Object.freeze([id])
  const handover=createCompactionHandover({
   enabled:true,sessionIds:()=>grant,workspaceRoot,catalog:[{role:'guide',path:'guide.md'}],
  })
@@ -117,7 +118,7 @@ test('invalid registered progress is not consumed and can be corrected in the sa
 
 test('Web reminder is a sequence only, once available until the verified receipt',async t=>{
  const events=transaction(3,'first')
- let enabled=true, allowed=[id], reads=0
+ let enabled=true, allowed=grant(id), reads=0
  let session={id,header:{isSeeded:false},seq:6,readEvents:(start,end)=>{
   reads++;return events.filter(x=>x.seq>=start&&x.seq<end)
  }}
@@ -131,25 +132,42 @@ test('Web reminder is a sequence only, once available until the verified receipt
  assert.equal(await read(id),null)
  events.push(...transaction(8,'second'));session.seq=11
  assert.equal(await read(id),10)
- allowed=[];assert.equal(await read(id),null)
- allowed=[id]
+ allowed=grant();assert.equal(await read(id),null)
+ allowed=grant(id)
  session={...session,header:{isSeeded:true}}
  assert.equal(await read(id),null)
 })
 
 test('Web reminder is suppressed for abort, session replacement or revocation during read',async()=>{
- for(const kind of ['abort','replace','revoke']){
+ for(const kind of ['abort','replace','revoke','regrant','disabled','changed-header']){
   const abort=new AbortController()
-  let allowed=[id], release
+  let allowed=grant(id), enabled=true, release
   let session={id,header:{isSeeded:false},seq:6,readEvents:()=>new Promise(ok=>{release=ok})}
-  const read=createCompactionReminder({enabled:()=>true,sessionIds:()=>allowed,getSession:()=>session})
+  const read=createCompactionReminder({enabled:()=>enabled,sessionIds:()=>allowed,getSession:()=>session})
   const result=read(id,abort.signal)
   if(kind==='abort')abort.abort()
   if(kind==='replace')session={...session}
-  if(kind==='revoke')allowed=[]
+  if(kind==='revoke' || kind==='regrant')allowed=grant()
+  if(kind==='regrant')allowed=grant(id)
+  if(kind==='disabled')enabled=false
+  if(kind==='changed-header')session.header={origin:{}}
   release(transaction(3,'first'))
-  assert.equal(await result,null)
+  assert.equal(await result,null,kind)
+  if(kind==='regrant') assert.equal(await read(id,abort.signal),5)
  }
+})
+
+test('Web reminder fails closed when its immutable authorization snapshot is missing', async () => {
+ let reads=0, allowed=[id]
+ const session={id,header:{},seq:6,readEvents(){reads++;return transaction(3,'first')}}
+ const read=createCompactionReminder({enabled:()=>true,sessionIds:()=>allowed,getSession:()=>session})
+ assert.equal(await read(id),null)
+ allowed=null
+ assert.equal(await read(id),null)
+ assert.equal(reads,0)
+ allowed=grant(id)
+ assert.equal(await read(id),5)
+ assert.equal(reads,1)
 })
 
 test('receipt records the actual bounded read, not same-name copies or a recreated session', async t => {
@@ -175,7 +193,8 @@ test('receipt records the actual bounded read, not same-name copies or a recreat
 })
 
 function receiptReader(handover,session) {
- const status=createCompactionReminder({enabled:()=>true,sessionIds:()=>[id],getSession:()=>session})
+ const snapshot=grant(id)
+ const status=createCompactionReminder({enabled:()=>true,sessionIds:()=>snapshot,getSession:()=>session})
  return signal=>status(id,signal,(current,event)=>handover.readReceipt(current,event.seq))
 }
 
@@ -250,7 +269,8 @@ test('authorized sessions with the same compaction sequence keep separate actual
  const a=user(transaction(3,'a'),{header:{}})
  const b=user(transaction(3,'b'),{id:other,header:{}})
  const sessions=new Map([[id,a],[other,b]])
- const status=createCompactionReminder({enabled:()=>true,sessionIds:()=>[id,other],getSession:key=>sessions.get(key)})
+ const snapshot=grant(id,other)
+ const status=createCompactionReminder({enabled:()=>true,sessionIds:()=>snapshot,getSession:key=>sessions.get(key)})
  const actual=key=>status(key,undefined,(current,event)=>handover.readReceipt(current,event.seq))
  assert.equal(await actual(id),null,'configured files are not themselves proof of reading')
  assert.equal((await run(command,a)).kind,'error','partly read: registered progress is missing')
