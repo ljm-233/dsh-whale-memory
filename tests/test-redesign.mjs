@@ -358,6 +358,59 @@ test('stable identity and navigation do not require any derived private prompt s
   for (const k of ['preferenceSection','deskSection','profileSection','handoverSection']) assert.equal(sections[k],undefined,k)
 })
 
+test('the live rules budget is body-only, instance-local, and independent of the memory card', async (t) => {
+  const { createLocalFiles } = await import('../lib/domain/local-files.mjs')
+  const root = fixture(t)
+  const rulePath = (dir) => join(dir, '规矩.md')
+  const install = (label, config) => {
+    const cfg = createConfigView({ config, profileDir: join(root, label) })
+    mkdirSync(cfg.memoryDir, { recursive: true })
+    const db = dbAt(cfg.memoryDir)
+    t.after(() => db.close())
+    const sections = [], contexts = []
+    const bumpStat = () => {}
+    const { readRules } = createLocalFiles({ config, memoryDir: cfg.memoryDir, bumpStat, db })
+    installPromptLayer({
+      inject: (_, setup) => setup({ effect: fn => fn(), systemPrompt: {
+        section: value => sections.push(value), context: value => contexts.push(value),
+      } }),
+    }, { db, memoryDir: cfg.memoryDir, cfg, bumpStat, readRules })
+    return { cfg, db, rules: sections.find(s => s.name.endsWith(':rules')),
+      card: contexts.find(c => c.name.endsWith(':memory')) }
+  }
+  let configured
+  const a = install('one', { rulesMaxChars: { get: () => configured }, budgetChars: 220, memoryCardEnabled: true, memoryCardAudience: 'profile' })
+  const b = install('two', {})
+  const source = '  ' + '甲'.repeat(2050) + '\n'
+  const title = '## 硬规矩（每轮都在，必须守）\n'
+  const body = instance => instance.rules.text().slice(title.length)
+  assert.equal(a.rules.text(), '', 'missing file produces no header')
+  writeFileSync(rulePath(a.cfg.memoryDir), source)
+  writeFileSync(rulePath(b.cfg.memoryDir), '乙'.repeat(2050))
+  a.db.prepare('INSERT INTO facts(f,space,valid_from) VALUES(?,?,?)').run('合成测试用的稳定事实', 'default', 1)
+  const cardBefore = a.card.text({})
+  assert.match(cardBefore, /合成测试用的稳定事实/)
+  assert.ok(cardBefore.length <= 220)
+  assert.equal(a.rules.text(), title + '甲'.repeat(999) + '…')
+  for (const limit of [1000, 1500, 2000]) {
+    configured = limit
+    assert.equal(body(a), '甲'.repeat(limit - 1) + '…')
+    assert.equal(body(b), '乙'.repeat(999) + '…')
+    assert.equal(a.card.text({}), cardBefore)
+  }
+  for (const invalid of [null, 999, 2001, 1500.5, '1500', Infinity, NaN, {}]) {
+    configured = invalid
+    assert.equal(body(a), '甲'.repeat(999) + '…')
+  }
+  assert.equal(readFileSync(rulePath(a.cfg.memoryDir), 'utf8'), source)
+  configured = 1500
+  const boundary = '甲'.repeat(1200)
+  writeFileSync(rulePath(a.cfg.memoryDir), boundary + '；' + '乙'.repeat(500))
+  assert.equal(body(a), boundary + '…', 'existing nearby semicolon truncation remains')
+  writeFileSync(rulePath(a.cfg.memoryDir), '  短规矩  \n')
+  assert.equal(body(a), '短规矩')
+})
+
 test('ordinary recall stays within a compact evidence budget even with many stored facts', async (t) => {
   const { registerTools } = await import('../lib/surface/tools.mjs')
   const db = dbAt(fixture(t)), reg = new Map()

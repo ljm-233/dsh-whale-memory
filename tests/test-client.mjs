@@ -76,7 +76,7 @@ assert.equal(typeof plugin.apply, 'function')
 // ---- 模拟 slots / configForms ----
 const value = {
   __ns: 'dsh-whale-memory',
-  budgetChars: 1000,
+  budgetChars: 1000, rulesMaxChars: 1500,
   recentPairs: 4,
   factMax: 8,
   recallMax: 3,
@@ -90,7 +90,7 @@ const value = {
 const user = { budgetChars: 1500, archive: { notify: false } }
 // Host 的 schema 默认层：行尾那块「默认 X」只从这一层读，客户端不写死默认值。
 const base = {
-  budgetChars: 4000, recentPairs: 6, cardDailyMax: 12, recallMax: 5, space: 'default',
+  budgetChars: 4000, rulesMaxChars: 1000, recentPairs: 6, cardDailyMax: 12, recallMax: 5, space: 'default',
   moodEnabled: true, moodInjectDailyMax: 6, hotZoneMax: 30,
   groupDump: { enabled: true, intervalMinutes: 10, dir: '' },
   weekly: { enabled: true, startDay: 1 },
@@ -207,7 +207,10 @@ assert.ok(html.includes('当前空间'), '空间字段并进注入与空间后�
   ], 'QQ 独立设置卡只有三个开关')
   assert.ok(qqGroup.fields.every((f) => f.kind === 'bool' && f.tier === 'core'))
   assert.ok(core.filter((f) => !qqGroup.fields.includes(f)).length + coreActions.length <= 16, '原常用区保持精简')
-  for (const key of ['budgetChars', 'space', 'recentPairs', 'memoryCardEnabled', 'recallMax',
+  const rulesLimit = fields.find(f => f.path.join('.') === 'rulesMaxChars')
+  assert.deepEqual([rulesLimit?.kind, rulesLimit?.min, rulesLimit?.max], ['int', 1000, 2000])
+  assert.ok(/title="[^"]*rulesMaxChars \(1000–2000\)"/.test(html))
+  for (const key of ['budgetChars', 'rulesMaxChars', 'space', 'recentPairs', 'memoryCardEnabled', 'recallMax',
     'moodEnabled', 'moodMode', 'groupDump.enabled', 'groupDump.intervalMinutes', 'weekly.enabled']) {
     assert.ok(core.some((f) => f.path.join('.') === key), `${key} 应该在常用里`)
   }
