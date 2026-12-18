@@ -360,13 +360,19 @@ test('stable identity and navigation do not require any derived private prompt s
 
 test('the live rules budget is body-only, instance-local, and independent of the memory card', async (t) => {
   const { createLocalFiles } = await import('../lib/domain/local-files.mjs')
-  const root = fixture(t)
+  const root = mkdtempSync(join(tmpdir(), 'whale-redesign-'))
+  const handles = []
+  // One cleanup hook: Windows cannot remove an open SQLite file.
+  t.after(() => {
+    for (const db of handles) db.close()
+    rmSync(root, { recursive: true, force: true })
+  })
   const rulePath = (dir) => join(dir, '规矩.md')
   const install = (label, config) => {
     const cfg = createConfigView({ config, profileDir: join(root, label) })
     mkdirSync(cfg.memoryDir, { recursive: true })
     const db = dbAt(cfg.memoryDir)
-    t.after(() => db.close())
+    handles.push(db)
     const sections = [], contexts = []
     const bumpStat = () => {}
     const { readRules } = createLocalFiles({ config, memoryDir: cfg.memoryDir, bumpStat, db })
