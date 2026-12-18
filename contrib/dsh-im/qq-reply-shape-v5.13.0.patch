@@ -258,10 +258,10 @@ index 514b6a3..04327ca 100644
        replyTimeoutMs: this.#replyTimeoutMs,
 diff --git a/src/channels/qq/whale-reply-delivery.mjs b/src/channels/qq/whale-reply-delivery.mjs
 new file mode 100644
-index 0000000..53a3ec8
+index 0000000..dc44bc2
 --- /dev/null
 +++ b/src/channels/qq/whale-reply-delivery.mjs
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,130 @@
 +// The caller owns the existing QQ outbound path and the trusted route binding.
 +// This reducer has no transport, no recipient lookup and no Web preview input.
 +const TOOL = 'whale_qq_reply_parts'
@@ -361,7 +361,24 @@ index 0000000..53a3ec8
 +export const NATURAL_REPLY_GUIDANCE = '回复群聊时，你可以自己决定发一条还是两三条。像先回应、再另问一句，或自然换一拍，可以在短正文之间单独一行写‹分条›；一条说清就直接回。不要调用工具来分条，不要拆列表、代码或引用。'
 +const NATURAL_BOUNDARY = /(?:^|\r?\n)[ \t]*‹分条›[ \t]*(?=\r?\n|$)/gu
 +export function stripNaturalReplyBoundaries(answer) {
-+  return typeof answer === 'string' && answer.includes('‹分条›') ? answer.replace(NATURAL_BOUNDARY,'').trim() : answer
++  if (typeof answer !== 'string' || !answer.includes('‹分条›')) return answer;
++  // Only closed Markdown fences protect literal marker lines.
++  const fences = /(?:^|\n) {0,3}(`{3,}|~{3,})([^\r\n]*)(?=\r?\n|$)/gu;
++  let open;
++  let cursor = 0, outside = '';
++  for (const match of answer.matchAll(fences)) {
++    const [line, mark, tail] = match;
++    if (!open) {
++      if (mark[0] !== '`' || !tail.includes('`'))
++        open = { start: match.index + (line.startsWith('\n') ? 1 : 0), mark };
++    } else if (mark[0] === open.mark[0] && mark.length >= open.mark.length && /^[ \t]*$/u.test(tail)) {
++      const end = match.index + line.length;
++      outside += answer.slice(cursor, open.start).replace(NATURAL_BOUNDARY, '') + answer.slice(open.start, end);
++      cursor = end;
++      open = undefined;
++    }
++  }
++  return (outside + answer.slice(cursor).replace(NATURAL_BOUNDARY, '')).trim();
 +}
 +function maskInlineCode(text) {
 +  return text.replace(/\x60([^\x60]+)\x60/gu, (span, code) => code === code.trim() ? '•' : span)

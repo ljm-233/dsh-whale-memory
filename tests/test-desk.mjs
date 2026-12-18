@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { buildDesk, compressLadder, byteLen, deskCounts, readPromises } from '../lib/desk.mjs'
 import { createNightly } from '../lib/nightly.mjs'
 import { createNightlyTick } from '../lib/domain/heartbeat.mjs'
+import { dayKeyOf as localDayKey } from '../lib/shared.mjs'
 import { DESK_TOTAL_BYTES, DESK_MATTERS_BYTES } from '../lib/constants.mjs'
 
 let pass = 0
@@ -146,15 +147,94 @@ check('约读得到', readPromises(dir).includes('不自动删除'))
   } finally { reopened.close() }
   const failureDb = new DatabaseSync(fixture)
   try {
-    let attempts=0
-    const dayKeyOf = () => '2026-11-03'
-    const nightly=createNightly({db:failureDb,memoryDir:join(dir,'failed-backup-case'),dayKeyOf,backupNow(){attempts++;return {ok:false,reason:'verify-failed'}}})
-    const tick=createNightlyTick({nightly,cfg,dayKeyOf,log(){}})
-    tick(at);tick(at)
-    check('真实备份失败不记完成，当前调度器不自动反复备份',attempts===1 && !nightly.hasCompleted(dayKeyOf()))
+    let attempts=0, space='default', backupFails=true, enabled=true
+    const failedAt = new Date(2026,10,3,22,10)
+    const nextAt = new Date(2026,10,4,22,10)
+    const nightly = createNightly({
+      db:failureDb, memoryDir:join(dir,'failed-backup-case'), dayKeyOf:localDayKey, space:()=>space,
+      backupNow(){attempts++;return backupFails ? {ok:false,reason:'verify-failed'} : {ok:true}},
+    })
+    const tick = createNightlyTick({
+      nightly, cfg:{...cfg, activeSpace:()=>space, nightEnabled:()=>enabled}, dayKeyOf:localDayKey, log(){},
+    })
+    tick(failedAt);tick(failedAt)
+    check('真实备份失败当天不记完成，同空间不重试',attempts===1 && !nightly.hasCompleted(localDayKey(failedAt)))
+    space='other'
+    tick(failedAt)
+    check('同一库的失败备份当天不会因切换空间重试',attempts===1 && !nightly.hasCompleted(localDayKey(failedAt)))
+    const beforeReset=attempts
+    backupFails=false
+    space='default'
+    enabled=false
+    tick(nextAt)
+    enabled=true
+    tick(new Date(2026,10,4,22,0))
+    check('关闭夜班和未到时不尝试备份',attempts===beforeReset)
+    tick(nextAt);tick(nextAt)
+    check('次日自动解除备份失败屏障且同空间只完成一次',
+      attempts===beforeReset+1 && nightly.hasCompleted(localDayKey(nextAt),'default') && !nightly.hasCompleted(localDayKey(nextAt),'other'))
+    space='other'
+    tick(nextAt);tick(nextAt)
+    check('同日备份健康时各空间仍独立完成',
+      attempts===beforeReset+2 && nightly.hasCompleted(localDayKey(nextAt),'default') && nightly.hasCompleted(localDayKey(nextAt),'other'))
   } finally { failureDb.close() }
 }
 
 rmSync(dir, { recursive: true, force: true })
+
+// 8) Wall-clock correction past midnight: no real clock changes, files, or database.
+{
+  let space = 'default'
+  const cfg = {
+    nightEnabled: () => true, nightHour: () => 0, nightMinute: () => 0, activeSpace: () => space,
+  }
+  const firstDay = new Date(2026, 11, 16, 23, 58)
+  const secondDay = new Date(2026, 11, 17, 0, 8)
+  const thirdDay = new Date(2026, 11, 18, 0, 8)
+  const firstKey = localDayKey(firstDay), secondKey = localDayKey(secondDay), thirdKey = localDayKey(thirdDay)
+  const fakeScheduler = (fail = () => true) => {
+    const attempted = [], reports = []
+    const tick = createNightlyTick({
+      cfg, dayKeyOf: localDayKey, log: (_message, result) => reports.push(result),
+      nightly: {
+        run({ at }) {
+          const day = localDayKey(at)
+          attempted.push(day)
+          return fail(day) ? { ok: false, reason: 'backup-failed' } : { ok: true }
+        },
+      },
+    })
+    return { tick, attempted, reports }
+  }
+
+  const corrected = fakeScheduler(day => day !== thirdKey)
+  corrected.tick(firstDay)
+  corrected.tick(secondDay)
+  space = 'other'
+  corrected.tick(new Date(2026, 11, 16, 23, 59))
+  corrected.tick(new Date(2026, 11, 17, 0, 9))
+  check('相邻日期来回跳转不重复尝试或报告已失败的库备份',
+    corrected.attempted.join(',') === [firstKey, secondKey].join(',') && corrected.reports.length === 2)
+  const reportsBeforeNewDay = corrected.reports.length
+  corrected.tick(thirdDay)
+  corrected.tick(thirdDay)
+  check('跨日拨钟不影响新的日期正常完成',
+    corrected.attempted.filter(day => day === thirdKey).length === 1 && corrected.reports.length === reportsBeforeNewDay)
+
+  const bounded = fakeScheduler()
+  bounded.tick(firstDay)
+  bounded.tick(secondDay)
+  bounded.tick(thirdDay)
+  bounded.tick(secondDay)
+  bounded.tick(firstDay)
+  bounded.tick(firstDay)
+  check('只保留两个已失败日期；超出窗口不承诺防重试',
+    bounded.attempted.join(',') === [firstKey, secondKey, thirdKey, firstKey].join(','))
+
+  const restarted = fakeScheduler()
+  restarted.tick(firstDay)
+  check('重启调度器不继承备份失败屏障', restarted.attempted.join(',') === firstKey)
+}
+
 console.log(`\n${pass} 通过，${fail} 失败`)
 if (fail > 0) process.exit(1)

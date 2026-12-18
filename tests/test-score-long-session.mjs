@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { scoreCase, scoreRuns } from './score-long-session.mjs'
 import './test-ordered-long-session.mjs'
 
@@ -30,3 +32,43 @@ assert.deepEqual(groups[0], {
 })
 assert.equal(groups[1].runs, 1)
 console.log('OK long-session scoring: tool evidence, timeouts, partial usage and cache cohorts')
+
+const cli = fileURLToPath(new URL('./score-long-session.mjs', import.meta.url))
+const cwd = fileURLToPath(new URL('../', import.meta.url))
+const runCli = (args, input) => {
+  const result = spawnSync(process.execPath, [cli, ...args], { cwd, input, encoding: 'utf8', timeout: 5000 })
+  assert.ifError(result.error)
+  assert.equal(result.signal, null)
+  return result
+}
+const idle = { ...base, case: 'idle', toolCalls: 0, firstToolMs: null, readFiles: [] }
+for (const [args, input, problem] of [
+  [[], 'DEMO_TAG', 'input is not valid JSON.'],
+  [['tests/score-long-session.mjs/DEMO_PATH'], undefined, 'cannot read input.'],
+  [[], '{}', 'invalid normalized evidence.'],
+  ...[true, 1, [], 'DEMO_TAG'].map(req => [
+    [], JSON.stringify([{ ...idle, requests: [req] }]), 'invalid normalized evidence.',
+  ]),
+]) {
+  const result = runCli(args, input)
+  assert.equal(result.status, 2)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, 'Unable to score acceptance evidence: ' + problem + '\n')
+}
+// An observed request with no usage is valid; no request is not evidence.
+const inconsistentIdle = { ...idle, gitVerified: true, requests: [{ output: 1 }] }
+const samples = [
+  base, timeout, ...[[], [{}], [{ output: 1 }]].map(requests => ({ ...idle, requests })), inconsistentIdle,
+]
+const result = runCli([], JSON.stringify(samples))
+assert.equal(result.status, 0)
+assert.equal(result.stderr, '')
+const scores = JSON.parse(result.stdout)
+assert.deepEqual(scores, scoreRuns(samples))
+const [none, unknown, terse, inconsistent] = scores.rows.slice(2)
+assert.equal(none.confirmed, false)
+assert.equal(unknown.confirmed, true)
+assert.deepEqual(unknown.usage, { input: null, cacheHit: null, cacheMiss: null, output: null })
+assert.equal(terse.confirmed, true)
+assert.equal(terse.usage.output, 1)
+assert.equal(inconsistent.confirmed, false)

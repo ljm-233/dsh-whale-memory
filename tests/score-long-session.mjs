@@ -67,14 +67,15 @@ export function scoreCase(row) {
       || !Array.isArray(row.readFiles) || row.readFiles.some(path => !member(files, path))
       || typeof row.gitVerified !== 'boolean'
       || !Array.isArray(row.requests)
-      || row.requests.some(req => !req || usageFields.some(k => req[k] != null && !count(req[k])))
+      || row.requests.some(req => !req || typeof req !== 'object' || Array.isArray(req)
+        || usageFields.some(k => req[k] != null && !count(req[k])))
       || (row.firstToolMs != null && (!count(row.firstToolMs) || row.toolCalls === 0))) {
     throw new Error('Invalid normalized acceptance row')
   }
   const { arm, cache, status, toolCalls, loopObserved, firstToolMs = null } = row
   const fileHits = new Set(row.readFiles).size
   const confirmed = status === 'completed' && row.requests.length > 0 && (
-    row.case === 'idle' ? toolCalls === 0 && fileHits === 0
+    row.case === 'idle' ? toolCalls === 0 && fileHits === 0 && !row.gitVerified
       : row.case === 'resume' ? toolCalls > 0 && fileHits === files.length
       : toolCalls > 0 && row.gitVerified
   )
@@ -112,11 +113,15 @@ export function scoreRuns(rows) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  let problem = 'cannot read input.'
   try {
-    const input = JSON.parse(readFileSync(process.argv[2] ?? 0, 'utf8'))
+    const source = readFileSync(process.argv[2] ?? 0, 'utf8')
+    problem = 'input is not valid JSON.'
+    const input = JSON.parse(source)
+    problem = 'invalid normalized evidence.'
     console.log(JSON.stringify(scoreRuns(input), null, 2))
-  } catch (error) {
-    console.error('Unable to score acceptance evidence:', error.message)
+  } catch {
+    console.error('Unable to score acceptance evidence:', problem)
     process.exitCode = 2
   }
 }
