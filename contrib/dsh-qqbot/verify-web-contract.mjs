@@ -12,7 +12,7 @@ let client;
 runInNewContext(readFileSync(process.argv[3],'utf8'), {
   window:{__ModuleLoader__:{load:({factory})=>{client=factory(id=>id==='react'?{createElement(){}}:undefined)}}},
 });
-const {splitBodyNode,qqInputNode,ordinaryQqNode}=client.__test;
+const {splitBodyNode,ordinaryQqNode}=client.__test;
 
 const {plainReply,shapeParts}=await load('lib/transport/whale-shape.js');
 const codeFence='代码示例：\n```txt\n前文\n‹分条›\n后文\n```';
@@ -56,8 +56,8 @@ for (const [group,scope] of [[true,'group'],[false,'c2c']]) {
         ...(group?{groupOpenid:'synthetic-group'}:{})},
       state:{},bot:sink,
     },manager,config,logger,inputs,()=>true);
-    const owned=qqInputNode.start(null,{event:{data:message}});
-    assert.equal(owned.isQq,true);
+    assert.equal(message.source.kind,'user');
+    assert.match(message.source.rpcId,/^qq-[0-9a-f-]{36}$/iu);
     const session={header:{id:'synthetic-session'}},turn=3;
     const location={kind:'turn',turn:{turn}};
     const out=createOutboundHandler(manager,sink,config,logger,undefined,undefined,
@@ -83,7 +83,10 @@ for (const [group,scope] of [[true,'group'],[false,'c2c']]) {
     if (split) assert.deepEqual(Array.from(web.data.parts),expected);
     else {
       assert.equal(web,null);
-      assert.equal(ordinaryQqNode.start(null,{event:done,location},{previous:()=>({state:owned,matches:[{location}]})}).qqOwned,true);
+      const ordinary=ordinaryQqNode.start(null,{event:done,location});
+      const bubble=ordinaryQqNode.buildViewNode({key:'ordinary',id:'3',state:ordinary});
+      assert.equal(bubble.kind,'whale-qq-ordinary-bubble');
+      assert.equal(bubble.data.turn,turn);
       assert.deepEqual(delivered.map(x=>x[1]),['晚安']);
     }
     assert.deepEqual(delivered.map(x=>x[0].msgId),Array(expected.length).fill('synthetic-id'));

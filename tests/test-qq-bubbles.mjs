@@ -10,11 +10,21 @@ const {splitBodyNode,ordinaryQqNode,inlinePieces,matchSplitBody}=client.__test
 const turn=17,location={kind:'turn',turn:{turn}}
 const evt=(type,data)=>({type,data:{turn,...data}})
 const completed={...evt('turn/end',{reason:{kind:'completed'}}),seq:189}
-const origin=ordinaryQqNode.start(null,{event:completed,location})
-assert.equal(origin.turn,turn)
-assert.equal(origin.location,location)
-assert.equal(origin.anchorSeq,189)
-assert.equal(ordinaryQqNode.buildViewNode({key:'k',id:'17',state:origin}).kind,'whale-qq-ordinary-bubble')
+// Replay the node lifecycle for both sources, without relying on a prior
+// QQ-only marker or changing transport behavior.
+for (const [name,source] of [
+  ['DSH Web',{kind:'user'}],
+  ['QQ',{kind:'user',rpcId:'qq-11111111-2222-4333-8444-555555555555'}],
+]) {
+  assert.equal(ordinaryQqNode.match(evt('user/message',{source})),null,name)
+  assert.equal(ordinaryQqNode.match(completed).id,'17',name)
+  const state=ordinaryQqNode.start(null,{event:completed,location})
+  const view=ordinaryQqNode.buildViewNode({key:'k',id:'17',state})
+  assert.equal(view.kind,'whale-qq-ordinary-bubble',name)
+  assert.equal(view.data.turn,turn,name)
+  assert.equal(view.location,location,name)
+  assert.equal(view.anchorSeq,189,name)
+}
 assert.equal(ordinaryQqNode.match(evt('turn/end',{reason:{kind:'cancelled'}})),null)
 function project(text) {
   let state=splitBodyNode.start(null,{event:evt('turn/start',{})})
@@ -45,4 +55,4 @@ for(const example of ['未闭合 `USER.md', '```md\n内容\n```', '- `清单`', 
   '[链接](https://example.test) `x`', '``双反引号``', '\\`转义`', '` 前导空格`'])
   assert.equal(project('甲\n‹分条›\n'+example),null,example)
 assert.equal(project('甲 `跨段\n‹分条›\n反引号`'),null)
-console.log('QQ source, ordinary bubbles, and one-pass split projection passed')
+console.log('Web and QQ ordinary bubbles, and one-pass split projection passed')
