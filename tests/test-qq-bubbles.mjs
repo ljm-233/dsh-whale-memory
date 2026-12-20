@@ -6,19 +6,15 @@ runInNewContext(readFileSync(new URL('../client.js',import.meta.url),'utf8'), {
   window:{__ModuleLoader__:{load:({factory})=>{client=factory(id=>id==='react'?{createElement:(type,props,...children)=>({type,props,children})}:undefined)}}},
 })
 assert.ok(client)
-const {splitBodyNode,qqInputNode,ordinaryQqNode,inlinePieces,matchSplitBody}=client.__test
-const turn=17,location={kind:'turn',turn:{turn}},input='seeded-qq-input'
+const {splitBodyNode,ordinaryQqNode,inlinePieces,matchSplitBody}=client.__test
+const turn=17,location={kind:'turn',turn:{turn}}
 const evt=(type,data)=>({type,data:{turn,...data}})
-const inputEvent={type:'user/message',data:{id:input,source:{kind:'user',rpcId:'qq-11111111-2222-4333-8444-555555555555'}}}
-assert.equal(qqInputNode.match(inputEvent).id,input)
-const src=qqInputNode.start(null,{event:inputEvent})
-assert.equal(src.isQq,true)
-const completed=evt('turn/end',{reason:{kind:'completed'}})
-const origin=(source,matchLoc)=>ordinaryQqNode.start(null,{event:completed,location},
-  {previous:()=>({state:source,matches:[{location:matchLoc}]})})
-assert.equal(origin(src,location).qqOwned,true)
-assert.equal(origin(src,{kind:'turn',turn:{turn:turn-1}}).qqOwned,false)
-assert.equal(origin({isQq:false},location).qqOwned,false)
+const completed={...evt('turn/end',{reason:{kind:'completed'}}),seq:189}
+const origin=ordinaryQqNode.start(null,{event:completed,location})
+assert.equal(origin.turn,turn)
+assert.equal(origin.location,location)
+assert.equal(origin.anchorSeq,189)
+assert.equal(ordinaryQqNode.buildViewNode({key:'k',id:'17',state:origin}).kind,'whale-qq-ordinary-bubble')
 assert.equal(ordinaryQqNode.match(evt('turn/end',{reason:{kind:'cancelled'}})),null)
 function project(text) {
   let state=splitBodyNode.start(null,{event:evt('turn/start',{})})

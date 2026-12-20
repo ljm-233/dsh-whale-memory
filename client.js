@@ -181,7 +181,7 @@ window.__ModuleLoader__.load({
         fields: [
           { tier: 'core', path: ['qqNaturalGroupEnabled'], label: 'QQ 群聊自然分条', kind: 'bool', desc: '只调整原本会回复的群消息', long: '开：她可自己选气泡数。关：群聊回复照常，不使用自然分条。' },
           { tier: 'core', path: ['qqNaturalPrivateEnabled'], label: 'QQ 私聊自然分条', kind: 'bool', desc: '只调整已允许的私聊回复', long: '开：她可自己选气泡数。关：私聊回复照常，不使用自然分条。' },
-          { tier: 'core', path: ['qqWebOrdinaryBubbleEnabled'], label: 'QQ 普通回复也显示气泡', kind: 'bool', desc: '群聊和私聊共用，只改 Web 样式', long: '开：普通回复也有气泡。关：只给分条回复显示气泡。' },
+          { tier: 'core', path: ['qqWebOrdinaryBubbleEnabled'], label: '普通回复也显示气泡', kind: 'bool', desc: 'QQ 与 DSH 网页共用，只改 Web 样式', long: '开：普通回复也有气泡。关：只给分条回复显示气泡。' },
         ],
       },
       // ───────────── 它现在怎么想我（唯一可写的一组：情绪记账） ─────────────
@@ -1617,30 +1617,16 @@ window.__ModuleLoader__.load({
           style:{width:'fit-content',maxWidth:'100%',whiteSpace:'pre-wrap',overflowWrap:'anywhere',padding:'8px 12px',
             background:'color-mix(in srgb, currentColor 7%, transparent)',borderRadius:12}},...inlinePieces(part))):[]))
     }
-    const QQ_INPUT_KIND = 'whale-qq-input-channel'
     const QQ_ORDINARY_KIND = 'whale-qq-ordinary-bubble'
-    const safeTurnOf = location => ['turn','step'].includes(location?.kind) ? location.turn?.turn : undefined
-    const qqInputNode = {
-      kind: QQ_INPUT_KIND,
-      match: ({type,data}) => type === 'user/message' && data?.source?.kind === 'user' && typeof data.id === 'string'
-        ? {id:data.id,role:'start'} : null,
-      start: (_context,{event}) => ({
-        isQq: /^qq-[0-9a-f-]{36}$/iu.test(event.data.source.rpcId ?? ''),
-      }),
-      update: ({state}) => state,
-    }
     const ordinaryQqNode = {
       kind: QQ_ORDINARY_KIND,target:'chat',
       match: ({type,data}) => type === 'turn/end' && data?.reason?.kind === 'completed'
           && Number.isSafeInteger(data?.turn) ? {id:String(data.turn),role:'start'} : null,
-      start: (_context,{event,location},reader) => {
-        const previous=reader.previous(QQ_INPUT_KIND)
-        const turn=event.data.turn
-        return {turn,location,anchorSeq:event.seq,qqOwned:previous?.state?.isQq === true
-          && safeTurnOf(previous.matches[0]?.location)===turn}
-      },
+      start: (_context,{event,location}) => ({
+        turn:event.data.turn,location,anchorSeq:event.seq,
+      }),
       update: ({state})=>state,
-      buildViewNode: ({key,id,state}) => state?.qqOwned && state.location
+      buildViewNode: ({key,id,state}) => state?.location
         ? {key,id,kind:QQ_ORDINARY_KIND,target:'chat',anchorSeq:state.anchorSeq,location:state.location,
             visibility:'visible',groupTree:'turn',data:{turn:state.turn}}
         : null,
@@ -1688,7 +1674,6 @@ window.__ModuleLoader__.load({
         scope.uiConversation.events.register(splitBodyNode)
         scope.slots.inject('conversation.chat.node', () => scope.slots.register(
           {name:'conversation.chat.node',key:SPLIT_BODY_KIND}, SplitFinalBody))
-        scope.uiConversation.events.register(qqInputNode)
         scope.uiConversation.events.register(ordinaryQqNode)
         const RenderOrdinary = makeOrdinaryQqBubble(() => formOf(NS))
         scope.slots.inject('conversation.chat.node', () => scope.slots.register(
@@ -3164,7 +3149,7 @@ window.__ModuleLoader__.load({
     exports.inject = ['slots']
     /** 纯函数，自检直接调，不用起浏览器。 */
     exports.__test = {
-      splitBodyNode, splitBodyFinal, matchSplitBody, inlinePieces, qqInputNode, ordinaryQqNode,
+      splitBodyNode, splitBodyFinal, matchSplitBody, inlinePieces, ordinaryQqNode,
       pick, writePath, resetPath, normalizeNumber, GROUPS, ZONES, ACTIONS, statusChipsOf, effectiveContextOf, writeStateOf,
       // 页签：地址栏/localStorage 两条路子都是纯函数，测试里直接调，不用起浏览器。
       TAB_KEY, parseTabHash, tabOf,
