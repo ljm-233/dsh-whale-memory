@@ -6,19 +6,25 @@ runInNewContext(readFileSync(new URL('../client.js',import.meta.url),'utf8'), {
   window:{__ModuleLoader__:{load:({factory})=>{client=factory(id=>id==='react'?{createElement:(type,props,...children)=>({type,props,children})}:undefined)}}},
 })
 assert.ok(client)
-const {splitBodyNode,qqInputNode,ordinaryQqNode,inlinePieces,matchSplitBody}=client.__test
-const turn=17,location={kind:'turn',turn:{turn}},input='seeded-qq-input'
+const {splitBodyNode,ordinaryQqNode,inlinePieces,matchSplitBody}=client.__test
+const turn=17,location={kind:'turn',turn:{turn}}
 const evt=(type,data)=>({type,data:{turn,...data}})
-const inputEvent={type:'user/message',data:{id:input,source:{kind:'user',rpcId:'qq-11111111-2222-4333-8444-555555555555'}}}
-assert.equal(qqInputNode.match(inputEvent).id,input)
-const src=qqInputNode.start(null,{event:inputEvent})
-assert.equal(src.isQq,true)
-const completed=evt('turn/end',{reason:{kind:'completed'}})
-const origin=(source,matchLoc)=>ordinaryQqNode.start(null,{event:completed,location},
-  {previous:()=>({state:source,matches:[{location:matchLoc}]})})
-assert.equal(origin(src,location).qqOwned,true)
-assert.equal(origin(src,{kind:'turn',turn:{turn:turn-1}}).qqOwned,false)
-assert.equal(origin({isQq:false},location).qqOwned,false)
+const completed={...evt('turn/end',{reason:{kind:'completed'}}),seq:189}
+// Replay the node lifecycle for both sources, without relying on a prior
+// QQ-only marker or changing transport behavior.
+for (const [name,source] of [
+  ['DSH Web',{kind:'user'}],
+  ['QQ',{kind:'user',rpcId:'qq-11111111-2222-4333-8444-555555555555'}],
+]) {
+  assert.equal(ordinaryQqNode.match(evt('user/message',{source})),null,name)
+  assert.equal(ordinaryQqNode.match(completed).id,'17',name)
+  const state=ordinaryQqNode.start(null,{event:completed,location})
+  const view=ordinaryQqNode.buildViewNode({key:'k',id:'17',state})
+  assert.equal(view.kind,'whale-qq-ordinary-bubble',name)
+  assert.equal(view.data.turn,turn,name)
+  assert.equal(view.location,location,name)
+  assert.equal(view.anchorSeq,189,name)
+}
 assert.equal(ordinaryQqNode.match(evt('turn/end',{reason:{kind:'cancelled'}})),null)
 function project(text) {
   let state=splitBodyNode.start(null,{event:evt('turn/start',{})})
@@ -49,4 +55,4 @@ for(const example of ['未闭合 `USER.md', '```md\n内容\n```', '- `清单`', 
   '[链接](https://example.test) `x`', '``双反引号``', '\\`转义`', '` 前导空格`'])
   assert.equal(project('甲\n‹分条›\n'+example),null,example)
 assert.equal(project('甲 `跨段\n‹分条›\n反引号`'),null)
-console.log('QQ source, ordinary bubbles, and one-pass split projection passed')
+console.log('Web and QQ ordinary bubbles, and one-pass split projection passed')
