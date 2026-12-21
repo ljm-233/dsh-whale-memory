@@ -66,7 +66,7 @@ index 9924662..44fb2b4 100644
    const firstMsgSeq = nextMsgSeq();
    // Earlier replies to the same msg_id (for example a timeout notice) spend
 diff --git a/src/channels/qq/qq-bridge.mjs b/src/channels/qq/qq-bridge.mjs
-index df5c080..7bac9f2 100644
+index df5c080..e0462d1 100644
 --- a/src/channels/qq/qq-bridge.mjs
 +++ b/src/channels/qq/qq-bridge.mjs
 @@ -80,6 +80,7 @@ import {
@@ -130,7 +130,7 @@ index df5c080..7bac9f2 100644
 +      const enabled = this.#replyShapeEnabled?.(scope);
 +      const stable = enabled === true;
 +      const eligible = message.kind === scope && message.senderIsBot !== true &&
-+        target.msgId && !hasFiles && !hasImages && !quoteHasMedia && !batchSubmission;
++        target.msgId && !hasFiles && !quoteHasMedia && !batchSubmission;
 +      const oldPilot = enabled === undefined && scope === 'group' &&
 +        Number.isSafeInteger(expiresAt) && Date.now() < expiresAt &&
 +        groupEnabled(target.targetId, process.env.WHALE_DSH_IM_QQ_GROUPS);
@@ -258,10 +258,10 @@ index 514b6a3..04327ca 100644
        replyTimeoutMs: this.#replyTimeoutMs,
 diff --git a/src/channels/qq/whale-reply-delivery.mjs b/src/channels/qq/whale-reply-delivery.mjs
 new file mode 100644
-index 0000000..dc44bc2
+index 0000000..b42544c
 --- /dev/null
 +++ b/src/channels/qq/whale-reply-delivery.mjs
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,132 @@
 +// The caller owns the existing QQ outbound path and the trusted route binding.
 +// This reducer has no transport, no recipient lookup and no Web preview input.
 +const TOOL = 'whale_qq_reply_parts'
@@ -380,15 +380,17 @@ index 0000000..dc44bc2
 +  }
 +  return (outside + answer.slice(cursor).replace(NATURAL_BOUNDARY, '')).trim();
 +}
-+function maskInlineCode(text) {
++function maskInlineCodeAndLinks(text) {
 +  return text.replace(/\x60([^\x60]+)\x60/gu, (span, code) => code === code.trim() ? '•' : span)
++    .replace(/\[([^\]\r\n]+)\]\((?:https?:\/\/|www\.)[^)\s]+\)/giu, '$1')
++    .replace(/(?:https?:\/\/|www\.)[^\s]+/giu, '•')
 +}
 +export function selectNaturalReplyParts(answer) {
 +  if (typeof answer !== 'string' || !answer.includes('‹分条›')) return undefined
 +  const parts=answer.trim().split(NATURAL_BOUNDARY).map(x=>x.trim());
 +  return countOk(parts.length) && parts.every(line => validPart(line)
 +    && !/[\r\n<>\\]|\x60{2}|‹\s*分(?:条)?\s*›/u.test(line)
-+    && !/[\x60*_[\]|~]|(?:https?:\/\/|www\.)/iu.test(maskInlineCode(line))
++    && !/[\x60*_[\]|~]/iu.test(maskInlineCodeAndLinks(line))
 +    && !/^(?:[-+#]\s|\d+[.)、]\s*|[一二三四五六七八九十]+、)/u.test(line))
 +    ? parts : undefined
 +}
@@ -484,10 +486,10 @@ index 0e6f745..617dc65 100644
  
    /** @returns how many sessions currently carry guidance. */
 diff --git a/test/channels/qq/bridge.test.mjs b/test/channels/qq/bridge.test.mjs
-index 7d27379..db32c20 100644
+index 7d27379..71f2424 100644
 --- a/test/channels/qq/bridge.test.mjs
 +++ b/test/channels/qq/bridge.test.mjs
-@@ -3345,3 +3345,122 @@ test('QQ group batch commands are rejected without reaching Harness', async () =
+@@ -3345,3 +3345,161 @@ test('QQ group batch commands are rejected without reaching Harness', async () =
    assert.equal(asks, 0);
    assert.match(sent.at(-1), /仅支持私聊/);
  });
@@ -551,6 +553,10 @@ index 7d27379..db32c20 100644
 +      {text:'小鱼，只发一条',answer:'听见了\n‹分条›\n下一句',want:1,guided:false},
 +      {text:'小鱼，你怎么看？',answer:'第一条\n‹分条›\n第二条',want:1,guided:true,competing:true},
 +      {text:'小鱼，你怎么看？',answer:'第一条\n‹分条›\n第二条\n‹分条›\n第三条\n‹分条›\n第四条',want:1,guided:true},
++      {text:'小鱼，这个链接怎么看？',answer:'看 [project-genesis](https://github.com/ljm-233/project-genesis)\n‹分条›\n第二条',want:2,guided:true,
++        exact:['看 [project-genesis](https://github.com/ljm-233/project-genesis)','第二条']},
++      {text:'小鱼，这个地址怎么看？',answer:'看 https://example.com/a_b_c\n‹分条›\n第二条',want:2,guided:true,
++        exact:['看 https://example.com/a_b_c','第二条']},
 +    ]) {
 +      const fixture=stateFixture([['group:one-pass','session-one-pass']]);const sent=[];
 +      const bridge=new QqHarnessBridge({ownerUserOpenid:'*',state:fixture.state,bot:{
@@ -609,4 +615,39 @@ index 7d27379..db32c20 100644
 +    if(oldNatural===undefined)delete process.env.WHALE_DSH_IM_QQ_NATURAL_GROUPS;
 +    else process.env.WHALE_DSH_IM_QQ_NATURAL_GROUPS=oldNatural;
 +  }
++});
++
++test('current-message images do not disable natural QQ splitting', async () => {
++  const names=['WHALE_DSH_IM_QQ_GROUPS','WHALE_DSH_IM_QQ_NATURAL_GROUPS','WHALE_DSH_IM_QQ_PILOT_UNTIL'];
++  const prev=names.map(n=>process.env[n]);
++  process.env[names[0]]='image-split';process.env[names[1]]='image-split';process.env[names[2]]=String(Date.now()+20_000);
++  try {
++    const fixture=stateFixture([['group:image-split','session-image-split']]);
++    const sent=[];
++    let guided=false;
++    const bridge=new QqHarnessBridge({
++      ownerUserOpenid:'*',state:fixture.state,
++      bot:{sendText:async()=>assert.fail('unexpected plain text fallback'),send:async m=>{sent.push(m);return{id:'out-'+sent.length}}},
++      fetchImpl:async()=>new Response(PNG_BYTES,{headers:{'content-type':'image/png'}}),
++      harness:{
++        sessionExists:async()=>true,
++        ask:async(_id,content,opts)=>{
++          const loaded=await loadDeferredImages(content,opts);
++          assert.ok(loaded.some(part=>part?.type==='image'));
++          guided=Boolean(opts.naturalReplyGuidance);
++          return '图看到了\n‹分条›\n第二段';
++        }
++      }
++    });
++    await bridge.accept(message({
++      kind:'group',rawEventType:'GROUP_AT_MESSAGE_CREATE',groupOpenid:'image-split',
++      content:'这张图你怎么看，小鱼？',messageId:'current-image',
++      replyTarget:{scope:'group',targetId:'image-split',msgId:'current-image'},
++      attachments:[{content_type:'image/png',filename:'image.png',url:'https://multimedia.nt.qq.com.cn/download/current'}]
++    }));
++    assert.equal(guided,true);
++    assert.equal(sent.length,2);
++    assert.deepEqual(sent.map(m=>m.markdown.content),['图看到了','第二段']);
++    assert.ok(sent.every(m=>m.target.msgId==='current-image'&&!m.markdown.content.includes('‹分条›')));
++  } finally { names.forEach((n,i)=>{if(prev[i]===undefined)delete process.env[n];else process.env[n]=prev[i]}); }
 +});
