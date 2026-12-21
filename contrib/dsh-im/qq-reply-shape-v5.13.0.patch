@@ -258,10 +258,10 @@ index 514b6a3..04327ca 100644
        replyTimeoutMs: this.#replyTimeoutMs,
 diff --git a/src/channels/qq/whale-reply-delivery.mjs b/src/channels/qq/whale-reply-delivery.mjs
 new file mode 100644
-index 0000000..b42544c
+index 0000000..4bf1ec2
 --- /dev/null
 +++ b/src/channels/qq/whale-reply-delivery.mjs
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,133 @@
 +// The caller owns the existing QQ outbound path and the trusted route binding.
 +// This reducer has no transport, no recipient lookup and no Web preview input.
 +const TOOL = 'whale_qq_reply_parts'
@@ -382,15 +382,16 @@ index 0000000..b42544c
 +}
 +function maskInlineCodeAndLinks(text) {
 +  return text.replace(/\x60([^\x60]+)\x60/gu, (span, code) => code === code.trim() ? '•' : span)
-+    .replace(/\[([^\]\r\n]+)\]\((?:https?:\/\/|www\.)[^)\s]+\)/giu, '$1')
-+    .replace(/(?:https?:\/\/|www\.)[^\s]+/giu, '•')
++    // Mask only recognized link spans; keep stray Markdown delimiters visible to the guard.
++    .replace(/\[([^\]\r\n]+)\]\((?:https?:\/\/|www\.)[\p{L}\p{N}][^)\s\x60*[\]|~]*\)/giu, '$1')
++    .replace(/(?:https?:\/\/|www\.)[\p{L}\p{N}][^\s\x60*[\]|~]*/giu, '•')
 +}
 +export function selectNaturalReplyParts(answer) {
 +  if (typeof answer !== 'string' || !answer.includes('‹分条›')) return undefined
 +  const parts=answer.trim().split(NATURAL_BOUNDARY).map(x=>x.trim());
 +  return countOk(parts.length) && parts.every(line => validPart(line)
 +    && !/[\r\n<>\\]|\x60{2}|‹\s*分(?:条)?\s*›/u.test(line)
-+    && !/[\x60*_[\]|~]/iu.test(maskInlineCodeAndLinks(line))
++    && !/[\x60*_[\]|~]|(?:https?:\/\/|www\.)/iu.test(maskInlineCodeAndLinks(line))
 +    && !/^(?:[-+#]\s|\d+[.)、]\s*|[一二三四五六七八九十]+、)/u.test(line))
 +    ? parts : undefined
 +}
@@ -486,10 +487,10 @@ index 0e6f745..617dc65 100644
  
    /** @returns how many sessions currently carry guidance. */
 diff --git a/test/channels/qq/bridge.test.mjs b/test/channels/qq/bridge.test.mjs
-index 7d27379..71f2424 100644
+index 7d27379..25da4f9 100644
 --- a/test/channels/qq/bridge.test.mjs
 +++ b/test/channels/qq/bridge.test.mjs
-@@ -3345,3 +3345,161 @@ test('QQ group batch commands are rejected without reaching Harness', async () =
+@@ -3345,3 +3345,165 @@ test('QQ group batch commands are rejected without reaching Harness', async () =
    assert.equal(asks, 0);
    assert.match(sent.at(-1), /仅支持私聊/);
  });
@@ -557,6 +558,10 @@ index 7d27379..71f2424 100644
 +        exact:['看 [project-genesis](https://github.com/ljm-233/project-genesis)','第二条']},
 +      {text:'小鱼，这个地址怎么看？',answer:'看 https://example.com/a_b_c\n‹分条›\n第二条',want:2,guided:true,
 +        exact:['看 https://example.com/a_b_c','第二条']},
++      {text:'小鱼，这个地址怎么看？',answer:'看 https://example.com/a\x60\n‹分条›\n第二条',want:1,guided:true},
++      {text:'小鱼，这个地址怎么看？',answer:'看 https://example.com/a]\n‹分条›\n第二条',want:1,guided:true},
++      {text:'小鱼，这个地址怎么看？',answer:'看 https://\n‹分条›\n第二条',want:1,guided:true},
++      {text:'小鱼，这个地址怎么看？',answer:'看 [例子](https://example.com/a\x60)\n‹分条›\n第二条',want:1,guided:true},
 +    ]) {
 +      const fixture=stateFixture([['group:one-pass','session-one-pass']]);const sent=[];
 +      const bridge=new QqHarnessBridge({ownerUserOpenid:'*',state:fixture.state,bot:{
