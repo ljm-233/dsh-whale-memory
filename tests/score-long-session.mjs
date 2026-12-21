@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 const arms = ['main', 'candidate-off', 'candidate-on']
 const cases = ['idle', 'resume', 'ownership']
 const files = ['db/HANDOVER.md', 'notes/VOICE.md', 'INDEX.md']
+const answerChecks = ['port', 'batch', 'replyMarker']
 const usageFields = ['input', 'cacheHit', 'cacheMiss', 'output']
 const count = (x) => Number.isSafeInteger(x) && x >= 0
 const member = (list, value) => list.includes(value)
@@ -79,6 +80,19 @@ export function scoreCase(row) {
       : row.case === 'resume' ? toolCalls > 0 && fileHits === files.length
       : toolCalls > 0 && row.gitVerified
   )
+  let answer
+  if ('resumeAnswerChecks' in row) {
+    const checks = row.resumeAnswerChecks
+    if (row.case !== 'resume' || !checks || typeof checks !== 'object' || Array.isArray(checks)
+        || Object.keys(checks).length !== answerChecks.length
+        || !answerChecks.every(key => Object.hasOwn(checks, key)
+          && (checks[key] === null || typeof checks[key] === 'boolean'))) {
+      throw new Error('Invalid normalized resume answer evidence')
+    }
+    const values = answerChecks.map(key => checks[key])
+    const verified = values.includes(false) ? false : values.includes(null) ? null : true
+    answer = { verified, taskConfirmed: confirmed ? verified : false }
+  }
   const usage = Object.fromEntries(usageFields.map(key => [
     key, row.requests.length && row.requests.every(req => count(req[key]))
       ? row.requests.reduce((total, req) => total + req[key], 0)
@@ -87,6 +101,7 @@ export function scoreCase(row) {
   return { arm, case: row.case, cache, status, confirmed, fileHits, toolCalls, firstToolMs,
     stalledWithoutTool: loopObserved && status !== 'completed' && toolCalls === 0,
     loopObserved, requests: row.requests.length, usage,
+    ...(answer === undefined ? {} : { resumeAnswer: answer }),
     ...(row.progressEvents === undefined ? {} : { progress: scoreOrderedProgress(row) }) }
 }
 
@@ -101,6 +116,13 @@ export function scoreRuns(rows) {
     if (row.confirmed) summary.completedWithEvidence++
     if (row.status === 'timeout') summary.timeouts++
     if (row.stalledWithoutTool) summary.stalledWithoutTool++
+    if (row.resumeAnswer) {
+      const counts = summary.resumeAnswer ??= { reported: 0, resolved: 0, correct: 0, taskConfirmed: 0 }
+      counts.reported++
+      if (row.resumeAnswer.verified !== null) counts.resolved++
+      if (row.resumeAnswer.verified === true) counts.correct++
+      if (row.resumeAnswer.taskConfirmed === true) counts.taskConfirmed++
+    }
     if (row.progress) {
       const counts = summary.progress ??= { measured: 0 }
       counts.measured++

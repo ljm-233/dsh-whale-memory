@@ -72,3 +72,43 @@ assert.deepEqual(unknown.usage, { input: null, cacheHit: null, cacheMiss: null, 
 assert.equal(terse.confirmed, true)
 assert.equal(terse.usage.output, 1)
 assert.equal(inconsistent.confirmed, false)
+
+const answerChecks = { port: true, batch: true, replyMarker: true }
+const resumeRows = [
+  { ...base, resumeAnswerChecks: { ...answerChecks, batch: false } },
+  { ...base, readFiles: [], resumeAnswerChecks: answerChecks },
+  { ...base, resumeAnswerChecks: answerChecks },
+  { ...base, resumeAnswerChecks: { ...answerChecks, port: null } },
+  { ...base, resumeAnswerChecks: { port: null, batch: false, replyMarker: null } },
+  { ...base, status: 'timeout', resumeAnswerChecks: answerChecks },
+  base,
+]
+const resumeCli = runCli([], JSON.stringify(resumeRows))
+assert.equal(resumeCli.status, 0)
+assert.equal(resumeCli.stderr, '')
+const resumeResults = JSON.parse(resumeCli.stdout)
+assert.deepEqual(resumeResults.rows.map(row => [row.confirmed, row.resumeAnswer]), [
+  [true, { verified: false, taskConfirmed: false }],
+  [false, { verified: true, taskConfirmed: false }],
+  [true, { verified: true, taskConfirmed: true }],
+  [true, { verified: null, taskConfirmed: null }],
+  [true, { verified: false, taskConfirmed: false }],
+  [false, { verified: true, taskConfirmed: false }],
+  [true, undefined],
+])
+assert.deepEqual(resumeResults.groups[0].resumeAnswer, {
+  reported: 6, resolved: 5, correct: 3, taskConfirmed: 1,
+})
+assert.ok(!resumeCli.stdout.includes('resumeAnswerChecks'))
+for (const row of [
+  { ...idle, resumeAnswerChecks: answerChecks },
+  ...[null, [], {}, { port: true, batch: true }, { ...answerChecks, extra: true },
+    { ...answerChecks, port: 41763 }, { ...answerChecks, replyMarker: '灰羽灯' }]
+    .map(checks => ({ ...base, resumeAnswerChecks: checks })),
+]) {
+  const invalid = runCli([], JSON.stringify([row]))
+  assert.equal(invalid.status, 2)
+  assert.equal(invalid.stdout, '')
+  assert.equal(invalid.stderr, 'Unable to score acceptance evidence: invalid normalized evidence.\n')
+}
+console.log('OK resume answers: separate from read evidence, unknown preserved, CLI rejects raw values')
