@@ -180,3 +180,44 @@ test('preview refuses a WAL source under a detached-looking hardlink pathname', 
     assert.deepEqual(names.map(name => readFileSync(join(dir, name))), before)
   } finally { db.close() }
 })
+
+test('preview preserves exact scope and distinct user texts despite snapshot collations', t => {
+  const prefix = GENERATED_INPUT_PREFIXES[0]
+  const otherPrefix = GENERATED_INPUT_PREFIXES[1]
+  for (const scopeCollation of ['BINARY', 'NOCASE', 'RTRIM']) {
+    for (const textCollation of ['BINARY', 'NOCASE', 'RTRIM']) {
+      const { dir, p } = fixture(t)
+      const db = new DatabaseSync(p)
+      try {
+        db.exec(`CREATE TABLE entries(u TEXT COLLATE ${textCollation},a TEXT,space TEXT COLLATE ${scopeCollation});`)
+        const insert = db.prepare('INSERT INTO entries VALUES (?,?,?)')
+        for (const [u,a,space] of [
+          [prefix+'Case_FIXTURE','reply','default'],
+          [prefix+'case_FIXTURE','reply','default'],
+          [prefix+'Case_FIXTURE ','','default'],
+          [prefix+'Case_FIXTURE','reply','default'],
+          ['ordinary message','reply','default'],
+          [otherPrefix+'PRIVATE_FIXTURE','reply','DEFAULT'],
+          [otherPrefix+'PRIVATE_FIXTURE','reply','default '],
+        ]) insert.run(u,a,space)
+      } finally { db.close() }
+      const before = readFileSync(p)
+      const r = invoke(p)
+      const label = scopeCollation + '/' + textCollation
+      assert.equal(r.status, 0, label + ': ' + r.stderr)
+      const result = JSON.parse(r.stdout)
+      assert.equal(result.scopedEntries, 5, label)
+      assert.equal(result.matchedRows, 4, label)
+      assert.equal(result.distinctUserTexts, 3, label)
+      assert.equal(result.withAssistant, 3, label)
+      assert.deepEqual(result.prefixes[0], {
+        prefix, matches:4, distinctUserTexts:3, withAssistant:3, withoutAssistant:1,
+      },label)
+      assert.ok(result.prefixes.slice(1).every(row=>row.matches===0),label)
+      assert.deepEqual(result.provenance,{authority:'unavailable',unknownRows:4,verifiedGeneratedRows:null},label)
+      assert.doesNotMatch(r.stdout,/Case_FIXTURE|case_FIXTURE|PRIVATE_FIXTURE|snapshot\.db/)
+      assert.deepEqual(readFileSync(p),before,label)
+      assert.deepEqual(readdirSync(dir),['snapshot.db'],label)
+    }
+  }
+})
