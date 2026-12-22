@@ -46,6 +46,8 @@
 
 历史条目里疑似混入提示文本时，见[历史注入前缀的只读预览](docs/injection-residue-preview.md)。预览只数候选，不据此清理记忆。
 
+维护者如需离线导出可读快照，先核对实际库路径，再使用 `node scripts/export-memory.mjs --db '<实际 memory.db 路径>' --out '<新的私有目录>'`（将两个占位项替换为真实路径，保留引号）。脚本的默认源是 `~/.dsh/whale-memory/memory.db`，不会自动跟随当前 profile 或 `memoryPath`。快照不是完整数据库备份：JSON 含各空间的原始对话、画像、事实、旧版日记及本机源路径，不包含按范围隔离的日记。默认不提交 Git；`--git` 会执行 `git add -A`，可能暂存所在整个 Git 工作树的改动；与 `--git` 同用的 `--push` 可能将私密内容推到远端。请使用独立私有目录，不要公开或上传导出文件。
+
 ## 许可证
 
 此版本的鲸娘记忆及仓库自有配套插件按 **GPL-3.0-only** 分发，见 [LICENSE](LICENSE)。原有版权及 MIT 声明保留在 [NOTICE](NOTICE)；已按 MIT 发布的旧版本不受这次变更影响。上游 QQ 连接器的版权和原许可不变，分别见 [dsh-im](contrib/dsh-im/LICENSE.upstream) 和 [dsh-qqbot](contrib/dsh-qqbot/LICENSE.upstream)。
