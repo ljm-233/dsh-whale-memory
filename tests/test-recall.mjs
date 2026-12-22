@@ -588,5 +588,40 @@ check('没有 agent 也能出卡', typeof noAgent === 'string' && noAgent.includ
   check('词里不留 LIKE 通配符', kwTermsOf('100%_test').every((w) => !w.includes('%') && !w.includes('_')))
 }
 
+// ---- 16. Explicit recall card IDs must be usable by memory_read without truncation. ----
+{
+  const { registerTools } = await import('../lib/surface/tools.mjs')
+  const { registerArchiveTools } = await import('../lib/surface/tools-archive.mjs')
+  const { RECALL_CARD_MAX } = await import('../lib/constants.mjs')
+  const d = freshDb()
+  const add = d.prepare('INSERT INTO entries(id,u,a,t,w,space) VALUES(?,?,?,?,?,?)')
+  add.run(123456, '合成证据回查 旧条目', '旧条目的原话', 100, 2, 'default')
+  add.run(1123456, '合成证据回查 新条目', '新条目的原话', 200, 3, 'default')
+  add.run(2123456, '合成证据回查 其他空间', '不能回查', 300, 9, 'other')
+  const reg = new Map()
+  const fakeCtx = { on:()=>{}, inject:(_,cb)=>cb({effect: fn=>fn(), tools:{register:t=>reg.set(t.name,t)}}) }
+  registerTools(fakeCtx,{defineTool:s=>s,db:d,embedTexts:async()=>null,space:()=> 'default'})
+  registerArchiveTools(fakeCtx,{defineTool:s=>s,db:d,spaceOf:()=> 'default'})
+  const recall=reg.get('memory_recall'), reader=reg.get('memory_read')
+  const out=recall.execute({keyword:'合成证据回查'}, {agent:{session:{id:'collision-fixture'}}})
+  const rendered=recall.output.render({},out)[0].text
+  check('召回结构化 ID 始终是同空间内的完整 ID', JSON.stringify(out.items.map(x=>x.id))===JSON.stringify([1123456,123456]))
+  const ids=Array.from(rendered.matchAll(/^#([0-9]+) /gm),m=>Number(m[1]))
+  check('显式召回文本里的两张卡 ID 完整且不相撞', JSON.stringify(ids)===JSON.stringify([1123456,123456]),rendered)
+  check('正文工具按模型可见 ID 读回对应原话', ids.length===2 &&
+    reader.execute({id:ids[0]}).text.includes('新条目的原话') &&
+    reader.execute({id:ids[1]}).text.includes('旧条目的原话'))
+  check('跨空间原文继续不可读', reader.execute({id:2123456}).missing === true)
+  check('显式召回每张卡仍不超过原字符上限', out.items.every(x=>x.card.length<=RECALL_CARD_MAX))
+  const row={id:1123456,u:'普通动态卡片原话',a:'回应',t:200,w:1}
+  check('动态记忆卡继续使用原短 ID 形式', cardLine(row).startsWith('#123456 '))
+  check('完整数值 ID 在很长文本下仍保留且卡片不超限', cardLine({...row,id:Number.MAX_SAFE_INTEGER,u:'长'.repeat(500),a:'答'.repeat(500)},{fullId:true}).startsWith('#9007199254740991 ') &&
+    cardLine({...row,id:Number.MAX_SAFE_INTEGER,u:'长'.repeat(500),a:'答'.repeat(500)},{fullId:true}).length<=RECALL_CARD_MAX)
+  const same={...row,id:123456}
+  check('六位及以下 ID 默认与显式完整模式逐字相同', cardLine(same)===cardLine(same,{fullId:true}))
+  check('非正安全整数的 ID 完整模式仍保留原回退', [-1,0,Number.MAX_SAFE_INTEGER+1,'synthetic-alpha',null].every(id=>cardLine({...row,id})===cardLine({...row,id},{fullId:true})))
+  d.close()
+}
+
 console.log(`\n通过 ${pass}，失败 ${fail}`)
 if (fail > 0) process.exit(1)
