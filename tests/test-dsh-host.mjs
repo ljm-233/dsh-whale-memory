@@ -18,6 +18,7 @@ const { root, workspace: cwd } = makeLongSessionFixture()
 const home = join(root, 'home')
 const dshHome = join(root, 'harness')
 const requestLog = []
+const issuedToolIds = new WeakMap(), projectReplies = new WeakSet()
 const expected = JSON.parse(readFileSync(join(root, 'expected.json'), 'utf8'))
 const required = expected.required.map(([, , value]) => value)
 const toolInput = {
@@ -71,14 +72,18 @@ const server = createServer(async (req, res) => {
       (project && latest.includes('PROJECT_CHECK_CI')) ||
       (recall && latest.includes('RECALL_CHECK_CI'))) && !toolDone
     const done = toolDone && required.every((x) => JSON.stringify(last).includes(x))
+    // Unique IDs from our loopback provider, not production request IDs.
+    const serial = requestLog.length, fixtureCallId = 'toolu_ci_' + serial
+    if (tool) issuedToolIds.set(body, fixtureCallId)
+    if (!tool && project && done) projectReplies.add(body)
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const emit = (type, fields = {}) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
     emit('message_start', { message: {
-      id: 'msg_ci', type: 'message', role: 'assistant', model: body.model, content: [],
+      id: 'msg_ci_' + serial, type: 'message', role: 'assistant', model: body.model, content: [],
       stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 },
     } })
     emit('content_block_start', { index: 0, content_block: tool
-      ? { type: 'tool_use', id: 'toolu_ci', name: recall || resume || portrait ? 'memory_recall' : 'bash', input: {} } : { type: 'text', text: '' } })
+      ? { type: 'tool_use', id: fixtureCallId, name: recall || resume || portrait ? 'memory_recall' : 'bash', input: {} } : { type: 'text', text: '' } })
     emit('content_block_delta', { index: 0, delta: tool
       ? { type: 'input_json_delta', partial_json: JSON.stringify(portrait ? { detail: 'profile' } : resume ? { detail: 'handover' } : recall ? { keyword: 'SCOPED_EVIDENCE' } : toolInput) }
       : { type: 'text_delta', text: project ? (done ? 'PROJECT_OK' : 'PROJECT_MISSING') : recall ? 'RECALL_OK' : 'FRESH_OK' } })
@@ -152,10 +157,41 @@ try {
     assert.equal(events.findLast((e)=>e.type==='final')?.text,project ? 'PROJECT_OK' : 'FRESH_OK',name)
     if (name === 'test-friend') ownerSession=events.find((e)=>e.type==='session')?.sessionId
     if (project) {
-      const event=events.find((e)=>e.type==='tool_result')
+      const wires = requestLog.slice(requestStart)
+      const issued = wires.filter(body => issuedToolIds.has(body))
+      assert.equal(issued.length, 1, name+' one mock-issued tool call')
+      const id = issuedToolIds.get(issued[0])
+      const calls = events.filter(e => e.type==='tool_call')
+      const results = events.filter(e => e.type==='tool_result')
+      const finals = events.filter(e => e.type==='final')
+      assert.equal(calls.length, 1, name+' one CLI tool call')
+      assert.equal(results.length, 1, name+' one CLI tool result')
+      assert.equal(finals.length, 1, name+' one CLI final')
+      const [call] = calls, [event] = results
+      assert.equal(call.tool, 'bash', name)
+      assert.equal(call.callId, id, name+' CLI call matches mock provider ID')
+      assert.equal(event.callId, id, name+' CLI result matches mock provider ID')
+      assert.ok(events.indexOf(call)<events.indexOf(event) && events.indexOf(event)<events.indexOf(finals[0]), name+' CLI order')
       assert.equal(event?.status,'completed',name)
       assert.ok(event.result.includes(join(cwd,'body','native3')),name+' must prove the nested Git root')
       for (const text of [...required, 'tracked.txt', 'UNTRACKED_OK']) assert.ok(event.result.includes(text),name)
+
+      // Verify the selected fixture read's return path, not merely a marker in unrelated payloads.
+      const replied = wires.filter(body => projectReplies.has(body))
+      assert.equal(replied.length, 1, name+' one PROJECT_OK continuation')
+      const [continuation] = replied
+      assert.ok(wires.indexOf(issued[0])<wires.indexOf(continuation), name+' wire order')
+      const declarations = continuation.messages.flatMap(m=>m.role==='assistant'&&Array.isArray(m.content)?m.content:[])
+        .filter(block=>block.type==='tool_use'&&block.id===id)
+      assert.equal(declarations.length, 1, name+' one matching assistant declaration')
+      assert.equal(declarations[0].name, 'bash', name)
+      const last = continuation.messages.findLast(({role})=>role!=='system')
+      assert.equal(last?.role, 'user', name+' continuation user message')
+      const returned = Array.isArray(last?.content) ? last.content.filter(block=>block.type==='tool_result'&&block.tool_use_id===id) : []
+      assert.equal(returned.length, 1, name+' one matching continuation result')
+      assert.notEqual(returned[0].is_error, true, name)
+      for (const text of [...required, 'tracked.txt', 'UNTRACKED_OK']) assert.ok(JSON.stringify(returned[0].content).includes(text),name)
+      console.log('OK '+name+': unique mock tool ID round-trip')
     } else assert.ok(!events.some((e)=>e.type==='tool_call'),name)
     const requests=requestLog.slice(requestStart).filter(hasBash)
     assert.ok(requests.length,name+' no main provider request')
