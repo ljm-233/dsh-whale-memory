@@ -161,6 +161,75 @@ test('a missed diary is not a success; a later tick can write and failed backfil
   } finally { heartbeat.dispose() }
 })
 
+test('count-only diary status is not a completed diary, but ordinary prose still saves', async t => {
+  const { root, keep } = diaryFixture(t, 'whale-diary-count-only-')
+  const config = { diary: { enabled: true }, privateContextSessionIds: ['approved'] }
+  const cfg = createConfigView({ config, profileDir: root })
+  const db = keep(openMemory({ ...cfg, config, space: cfg.activeSpace }))
+  cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
+  const day = '2026-12-31'
+  const source = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
+    .run('default', 'SYNTHETIC_SOURCE', '', +new Date(day + 'T10:00:00'))
+  db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(source.lastInsertRowid, 'approved')
+  let calls = 0, writes = 0, revoke = false
+  const prose = '我记下 3 段；今天也整理了书桌。'
+  const replies = ['我记下 3 段', ' 我记下3段。 ', '我记下 42 段.', prose, '我记下 3 段', '我记下 3 段']
+  const diary = createDiary({
+    db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds,
+    diaryGeneration: cfg.diaryGeneration, bumpStat() { ++writes }, clamp,
+    askModel: async () => {
+      const reply = replies[calls++]
+      if (revoke) config.diary.enabled = false
+      return reply
+    },
+  })
+  const snapshot = () => [
+    db.prepare('SELECT * FROM scoped_diary').all(),
+    db.prepare('SELECT * FROM diary_source_scope').all(),
+  ]
+  for (let i = 0; i < 3; ++i) {
+    assert.deepEqual(await diary.writeDiary(day), { written: false, day, reason: 'model-placeholder' })
+    assert.deepEqual(snapshot(), [[], []])
+    assert.equal(writes, 0)
+  }
+  assert.deepEqual(await diary.writeDiary(day), { written: true, day, text: prose })
+  const saved = snapshot()
+  assert.equal(saved[0][0].text, prose)
+  assert.equal(saved[1][0].approval, cfg.diaryApproval())
+  assert.equal((await diary.writeDiary(day)).reason, 'already')
+  assert.equal(calls, 4)
+  assert.equal(writes, 1)
+  assert.deepEqual(await diary.writeDiary(day, { force: true }), { written: false, day, reason: 'model-placeholder' })
+  assert.deepEqual(snapshot(), saved)
+  assert.equal(writes, 1)
+  revoke = true
+  assert.deepEqual(await diary.writeDiary(day, { force: true }), { written: false, day, reason: 'not-authorized' })
+  assert.deepEqual(snapshot(), saved)
+  assert.equal(calls, 6)
+  assert.equal(writes, 1)
+})
+
+test('placeholder guard examines the full reply before applying the existing diary cap', async t => {
+  const { root, keep } = diaryFixture(t, 'whale-diary-count-cap-')
+  const config = { diary: { enabled: true }, privateContextSessionIds: ['approved'] }
+  const cfg = createConfigView({ config, profileDir: root })
+  const db = keep(openMemory({ ...cfg, config, space: cfg.activeSpace }))
+  cfg.initDiaryStore(db, loadInstanceId(cfg.identityDir))
+  const day = '2026-12-31'
+  const source = db.prepare('INSERT INTO entries(space,u,a,t) VALUES(?,?,?,?)')
+    .run('default', 'SYNTHETIC_SOURCE', '', +new Date(day + 'T10:00:00'))
+  db.prepare('INSERT INTO diary_entry_source VALUES(?,?)').run(source.lastInsertRowid, 'approved')
+  const prefix = '我记下 ' + '1'.repeat(393) + ' 段。'
+  assert.equal(prefix.length, 400)
+  const diary = createDiary({
+    db, diaryApproval: cfg.diaryApproval, diarySessionIds: cfg.diarySessionIds,
+    diaryGeneration: cfg.diaryGeneration, bumpStat() {}, clamp,
+    askModel: async () => prefix + '今天也整理了书桌。',
+  })
+  assert.deepEqual(await diary.writeDiary(day), { written: true, day, text: prefix })
+  assert.equal(db.prepare('SELECT text FROM scoped_diary').get().text, prefix)
+})
+
 test('pending diary entries remain cancelled across permission and space changes', async t => {
   const { root, keep } = diaryFixture(t, 'whale-diary-generation-')
   const config = { space: 'default', diary: { enabled: true }, privateContextSessionIds: ['approved'] }
