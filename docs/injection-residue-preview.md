@@ -16,7 +16,7 @@ node --test tests/test-residue-preview.mjs
 node scripts/preview-injection-residue.mjs --snapshot ./synthetic.snapshot.db --space sandbox
 ```
 
-`--snapshot` 和 `--space` 都要填写。快照必须是一致、脱离运行的 SQLite 普通文件，且有 `entries(u, a, space)`。脚本拒绝符号链接作为快照文件本身，也拒绝带 `-wal`、`-shm` 或 `-journal` 附属文件的快照。通过检查不能证明快照已脱离运行。硬链接仍指向同一文件，不是独立副本，不要用作快照。不要传运行中的库，也不要从仍在写入的 WAL 库单独复制主文件。
+`--snapshot` 和 `--space` 都要填写。快照必须是一致、脱离运行的 SQLite 普通文件，且有 `entries(u, a, space)`。脚本拒绝符号链接以及硬链接数不为 1 的快照文件，也拒绝带 `-wal`、`-shm` 或 `-journal` 附属文件的快照。通过检查不能证明快照已脱离运行。硬链接仍指向同一文件，不是独立副本，不要用作快照。不要传运行中的库，也不要从仍在写入的 WAL 库单独复制主文件。
 
 ## 怎么读结果
 
