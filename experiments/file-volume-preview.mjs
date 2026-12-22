@@ -64,6 +64,9 @@ export function previewVolumes(input, { month, style, keepArchivePointer = false
     if (previousDate && afterPlainLine && /^ {0,3}(?:-+|=+)[ \t]*$/.test(line)) return invalid('unsupported-markdown')
     // An indented peer heading could be independent or nested in a list.
     if (previousDate && style === 'heading' && /^ {1,3}#{1,2}(?:[ \t]|$)/.test(line)) return invalid('unsupported-markdown')
+    // A one-space indent cannot reach the content column of a top-level "- " item.
+    // Do not silently treat a possible independent heading or peer list marker as its body.
+    if (previousDate && style === 'bullet' && /^ (?:#{1,6}|[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)/.test(line)) return invalid('unsupported-markdown')
     const selected = markers[style].exec(line)
     const alternate = markers[style === 'heading' ? 'bullet' : 'heading'].exec(line)
     if (alternate && dateLike.test(line.slice(alternate[0].length))) return invalid('mixed-markers')

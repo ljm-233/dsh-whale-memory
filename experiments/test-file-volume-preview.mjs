@@ -354,3 +354,34 @@ test('keeps flush peer headings and does not mistake literal or deeper headings 
     ])
   }
 })
+
+test('rejects one-space ambiguous peers in bullet previews without misclassifying nested content', () => {
+  const options = { month: '2026-12', style: 'bullet' }
+  const unavailable = { status: 'unavailable', reason: 'unsupported-markdown' }
+  for (const eol of ['\n', '\r\n']) {
+    const old = ['- 2026-11-30 合成旧条目', '', ''].join(eol)
+    const current = '- 2026-12-01 合成新条目'
+    for (const gap of [' ', '  ', '\t']) {
+      const prior = ['-' + gap + '2026-11-30 合成旧条目', '', ''].join(eol)
+      for (const marker of ['# 合成独立小节', '###### 合成独立小节', '## 2026-12-01 合成日期段',
+        '- 2026-12-01 合成新条目', '+ 合成独立项', '* 合成独立项', '1. 合成独立项', '123456789) 合成独立项',
+        '-\t2026-12-01 合成新条目', '#\t合成独立小节', '-', '#']) {
+        const peer = [' ' + marker, '独立正文', '', ''].join(eol)
+        assert.deepEqual(previewVolumes(Buffer.from(prior + peer + current), options), unavailable, JSON.stringify({ gap, marker }))
+      }
+    }
+    for (const lines of [
+      ['  ## 合成列表内标题', '  列表正文'],
+      ['  - 合成列表内条目'],
+      ['  1. 合成列表内条目'],
+      ['~~~markdown', ' ## 合成代码示例', ' - 合成代码示例', '~~~'],
+      ['    # 合成缩进代码'],
+      ['> # 合成引用内标题'],
+    ]) {
+      const prior = old + [...lines, '', ''].join(eol)
+      verify(Buffer.from(prior + current), options, [['2026-11', prior], ['keep', current]])
+    }
+    const preamble = ' # 合成前言' + eol + eol
+    verify(Buffer.from(preamble + old + current), options, [['keep', preamble], ['2026-11', old], ['keep', current]])
+  }
+})
