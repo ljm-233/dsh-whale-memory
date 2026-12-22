@@ -11,9 +11,10 @@
  * 只读源库：用 SQLite 的只读打开，导出不会改动记忆本身。
  * 要求与当前版查询兼容的库结构；旧版结构请使用对应版导出工具。
  * 任一读取失败时退出，不生成或覆盖快照。
+ * 已存在的输出必须是普通单链接文件；拒绝目录和链接目标。
  */
 import { openDb } from '../lib/core/db-open.mjs'
-import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, writeFileSync, existsSync, lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -74,6 +75,21 @@ try {
 }
 if (!bundle) process.exit(2)
 const { entries, facts, diary, scenes, stats, persona } = bundle
+// Check both names before either is written. A linked output can alias the
+// read-only source or another file; a non-file can leave a partial snapshot.
+let outputFile
+try {
+  for (const name of ['memory.json', 'memory.md']) {
+    outputFile = name
+    let entry
+    try { entry = lstatSync(join(outDir, name)) }
+    catch (error) { if (error?.code === 'ENOENT') continue; throw error }
+    if (!entry.isFile() || entry.nlink !== 1) throw new Error('unsafe output entry')
+  }
+} catch {
+  console.error(JSON.stringify({ ok: false, reason: 'unsafe-output-entry', file: outputFile }))
+  process.exit(2)
+}
 mkdirSync(outDir, { recursive: true })
 
 writeFileSync(join(outDir, 'memory.json'), `${JSON.stringify(bundle, null, 2)}\n`, 'utf8')
