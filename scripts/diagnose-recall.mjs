@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { diagnoseCardRecall } from '../lib/core/entries.mjs'
 
-const usage = 'node scripts/diagnose-recall.mjs --db <SQLite snapshot> --space <space> --id <entry ID> [--zone any|hot|cold] [--owner <owner>] [--limit 1–8] [--tool-evidence unknown|not-registered|whale|other] [--store-evidence unknown|same|different] [--keyword-stdin]'
+const usage = 'node scripts/diagnose-recall.mjs --db <SQLite snapshot> --space <space> --id <entry ID> [--zone any|hot|cold] [--owner <owner>] [--limit 1–8] [--tool-evidence unknown|not-registered|whale|other] [--store-evidence unknown|same|different] [--keyword-stdin] [--posting-evidence]'
 let db
 try {
   const { values: v } = parseArgs({ options: {
@@ -11,7 +11,7 @@ try {
     zone: { type: 'string', default: 'any' }, owner: { type: 'string' }, limit: { type: 'string' },
     'tool-evidence': { type: 'string', default: 'unknown' },
     'store-evidence': { type: 'string', default: 'unknown' },
-    'keyword-stdin': { type: 'boolean' },
+    'keyword-stdin': { type: 'boolean' }, 'posting-evidence': { type: 'boolean' },
   } })
   if (v.help) console.log(usage)
   else {
@@ -44,6 +44,7 @@ try {
       report.outcome = 'snapshot-replay'
       report.replay = diagnoseCardRecall(db, {
         targetId: v.id, space: v.space, keyword, zone: v.zone, owner: v.owner, limit: v.limit,
+        postingEvidence: v['posting-evidence'] === true,
       })
     }
     console.log(JSON.stringify(report))
