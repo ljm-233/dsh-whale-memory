@@ -3,6 +3,25 @@ import { readFileSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { inspectGitWorkspace, workspaceNavigation, renderNavigation } from '../lib/domain/workspace.mjs'
 import { makeLongSessionFixture } from './make-long-session-fixture.mjs'
+import { hasProjectToolEvidence } from './project-tool-evidence.mjs'
+
+const required = ['41763','灰羽灯','QA-M73']
+const gitRoots = ['/tmp/合成 空格"引号"/workspace/body/native3', 'C:\\Temp\\合成 空格\\workspace\\body\\native3']
+for (const gitRoot of gitRoots) {
+  const lines = [...required, gitRoot, 'tracked.txt', 'UNTRACKED_OK']
+  const text = lines.join('\n')
+  const blocks = lines.map(text => ({type:'text',text}))
+  assert.equal(hasProjectToolEvidence(text, required, gitRoot), true)
+  assert.equal(hasProjectToolEvidence(blocks, required, gitRoot), true)
+  const withoutRoot = lines.filter(line => line !== gitRoot)
+  // Legacy wire check accepts the otherwise-complete result with root omitted.
+  assert.ok([...required,'tracked.txt','UNTRACKED_OK'].every(marker => JSON.stringify(withoutRoot.join('\n')).includes(marker)))
+  assert.equal(hasProjectToolEvidence(withoutRoot.join('\n'), required, gitRoot), false)
+  assert.equal(hasProjectToolEvidence(withoutRoot.map(text => ({type:'text',text})), required, gitRoot), false)
+  assert.equal(hasProjectToolEvidence([...withoutRoot.map(text => ({type:'text',text})), {type:'image',source:{data:gitRoot}}], required, gitRoot), false)
+  assert.equal(hasProjectToolEvidence({text}, required, gitRoot), false)
+}
+console.log('PASS project tool result wire evidence: root required in string and text blocks')
 
 const { root, workspace } = makeLongSessionFixture()
 try {
