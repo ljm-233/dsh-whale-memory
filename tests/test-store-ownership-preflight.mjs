@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, linkSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, linkSync, symlinkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -107,4 +107,43 @@ test('a dangling database alias cannot be reported as a new store', {skip:proces
   symlinkSync(join(root,'missing.sqlite'),join(target,'memory.db'))
   assert.equal(previewStoreOwnership([{profileDir:a,memoryPath:target}])[0].status,'unavailable')
   assert.equal(existsSync(join(root,'missing.sqlite')),false)
+})
+
+test('distinct profiles with directory aliases report current and intended collisions without writes or disclosure', t=>{
+  const {root,a,b,make}=setup(t)
+  const original=make('private-original-store')
+  const alias=join(root,'private-directory-alias')
+  symlinkSync(original,alias,process.platform==='win32'?'junction':'dir')
+  const db=join(original,'memory.db')
+  const aliasDb=join(alias,'memory.db')
+  const plan=join(root,'plan.json')
+  const records=[{profileDir:a,memoryPath:original},{profileDir:b,memoryPath:alias}]
+  const planBytes=JSON.stringify(records)
+  const sentinel='SYNTHETIC_CONTENT_MUST_NOT_APPEAR'
+  writeFileSync(plan,planBytes)
+  const report=(status)=>[
+    {slot:1,store:'custom',status,sharedWith:[2],ownership:'not-verified'},
+    {slot:2,store:'custom',status,sharedWith:[1],ownership:'not-verified'},
+  ]
+  const verify=(status,names)=>{
+    assert.deepEqual(previewStoreOwnership(records),report(status))
+    for (const [flags,exit] of [[[],0],[['--check'],1]]) {
+      const result=spawnSync(process.execPath,[cli,'--plan',plan,...flags],{encoding:'utf8'})
+      assert.equal(result.status,exit,result.stderr)
+      assert.deepEqual(JSON.parse(result.stdout),report(status))
+      assert.doesNotMatch(result.stdout+result.stderr,/profile-a|profile-b|private-original-store|private-directory-alias|SYNTHETIC_CONTENT_MUST_NOT_APPEAR/)
+    }
+    assert.deepEqual(readdirSync(original).sort(),names)
+    assert.deepEqual(readdirSync(alias).sort(),names)
+    assert.deepEqual(readdirSync(a),[])
+    assert.deepEqual(readdirSync(b),[])
+    assert.equal(readFileSync(plan,'utf8'),planBytes)
+  }
+  verify('same-intended-target',[])
+  assert.equal(existsSync(db),false)
+  assert.equal(existsSync(aliasDb),false)
+  writeFileSync(db,sentinel)
+  verify('shared-target',['memory.db'])
+  assert.equal(readFileSync(db,'utf8'),sentinel)
+  assert.equal(readFileSync(aliasDb,'utf8'),sentinel)
 })
