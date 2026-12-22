@@ -42,5 +42,37 @@ check('普通错误不误判', isCorrupt(new Error('database is locked')) === fa
 db.prepare('INSERT INTO entries (u,a) VALUES (?,?)').run('又一条', '好')
 check('重建是幂等的', rebuildFts(db) === true && rebuildFts(db) === true)
 
+
+// Force the sampled row outside the first five hits of a common prefix.
+const crowded = new DatabaseSync(':memory:')
+try {
+  crowded.exec(`
+    CREATE TABLE entries (id INTEGER PRIMARY KEY, u TEXT, a TEXT);
+    CREATE VIRTUAL TABLE entries_fts USING fts5(u, a, content='entries', content_rowid='id', tokenize='trigram');
+    CREATE TRIGGER entries_ai AFTER INSERT ON entries BEGIN
+      INSERT INTO entries_fts(rowid, u, a) VALUES (new.id, new.u, new.a);
+    END;
+  `)
+  const put = crowded.prepare('INSERT INTO entries (id,u,a) VALUES (?,?,?)')
+  for (let id = 1; id <= 100; id++) put.run(id, '青山灯塔巡检合成样例' + id, '')
+  const selected = {
+    exec: (sql) => crowded.exec(sql),
+    prepare: (sql) => crowded.prepare(sql.replace('ORDER BY RANDOM()', 'ORDER BY id DESC')),
+  }
+  crowded.exec("INSERT INTO entries_fts(entries_fts,rank) VALUES('integrity-check',1)")
+  const healthy = checkFts(selected)
+  check('常见前缀不因前五条截断而误修复', healthy.ok === true && healthy.repaired === false)
+
+  crowded.prepare("INSERT INTO entries_fts(entries_fts,rowid,u,a) VALUES('delete',?,?,?)")
+    .run(100, '青山灯塔巡检合成样例100', '')
+  const missing = checkFts(selected)
+  check('缺失抽样目标仍能检出并重建', missing.ok === true && missing.repaired === true)
+  crowded.exec("INSERT INTO entries_fts(entries_fts,rank) VALUES('integrity-check',1)")
+  const restored = checkFts(selected)
+  check('重建后重复前缀索引通过且不再重建', restored.ok === true && restored.repaired === false)
+} finally {
+  crowded.close()
+}
+
 console.log(`\n通过 ${pass}，失败 ${fail}`)
 if (fail > 0) process.exit(1)
