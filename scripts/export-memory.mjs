@@ -9,6 +9,8 @@
  * memory.md（人读）。加了 --git 就在导出目录里提交；再加 --push 才推远端。
  *
  * 只读源库：用 SQLite 的只读打开，导出不会改动记忆本身。
+ * 要求与当前版查询兼容的库结构；旧版结构请使用对应版导出工具。
+ * 任一读取失败时退出，不生成或覆盖快照。
  */
 import { openDb } from '../lib/core/db-open.mjs'
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
@@ -32,36 +34,47 @@ if (!existsSync(dbPath)) {
 
 const stamp = new Date().toISOString().replace(/[:.]/gu, '-').slice(0, 19)
 const outDir = resolve(value('--out', join(dbPath, '..', 'exports', stamp)))
+// Read every exported section before creating or touching the destination.
+let db, bundle
+let section = 'database'
+try {
+  db = openDb(dbPath, { readOnly: true, timeout: 5000 })
+  const all = (name, sql) => {
+    section = name
+    return db.prepare(sql).all()
+  }
+  const facts = all('facts', 'SELECT f FROM facts ORDER BY id').map((r) => r.f)
+  // Preserve legacy diaries, but never include scoped diary bodies in these
+  // general-purpose snapshot files.
+  const diary = all('diary', "SELECT day, text, 'legacy' AS source FROM diary ORDER BY day")
+  const scenes = all('scenes', 'SELECT topic, body, n, updated FROM scenes ORDER BY updated')
+  const entries = all('entries', 'SELECT id,u,a,t,w,emo,hot,space FROM entries ORDER BY t').map((r) => ({
+    id: r.id, at: r.t, user: r.u, assistant: r.a, weight: r.w, emo: JSON.parse(r.emo || '[]'), hot: r.hot, space: r.space ?? 'default',
+  }))
+  const stats = Object.fromEntries(all('stats', 'SELECT k,v FROM stats').map((r) => [r.k, r.v]))
+  section = 'meta'
+  const persona = String(db.prepare("SELECT v FROM meta WHERE k='persona'").get()?.v ?? '')
+  bundle = {
+    exportedAt: new Date().toISOString(),
+    source: dbPath,
+    counts: { entries: entries.length, facts: facts.length, diary: diary.length, scenes: scenes.length },
+    persona,
+    facts,
+    scenes,
+    diary,
+    entries,
+    stats,
+  }
+} catch {
+  // Do not echo SQLite messages or record contents. An unreadable section is
+  // not an empty section; reject old/incompatible schemas rather than guessing.
+  console.error(JSON.stringify({ ok: false, reason: 'source-read-failed', section }))
+} finally {
+  if (db) db.close()
+}
+if (!bundle) process.exit(2)
+const { entries, facts, diary, scenes, stats, persona } = bundle
 mkdirSync(outDir, { recursive: true })
-
-const db = openDb(dbPath, { readOnly: true, timeout: 5000 })
-const all = (sql) => {
-  try { return db.prepare(sql).all() } catch { return [] }
-}
-
-const facts = all('SELECT f FROM facts ORDER BY id').map((r) => r.f)
-// Preserve legacy exports, but never include scoped diary bodies in these
-// general-purpose snapshot files.
-const diary = all("SELECT day, text, 'legacy' AS source FROM diary ORDER BY day")
-const scenes = all('SELECT topic, body, n, updated FROM scenes ORDER BY updated')
-const entries = all('SELECT id,u,a,t,w,emo,hot,space FROM entries ORDER BY t').map((r) => ({
-  id: r.id, at: r.t, user: r.u, assistant: r.a, weight: r.w, emo: JSON.parse(r.emo || '[]'), hot: r.hot, space: r.space ?? 'default',
-}))
-const stats = Object.fromEntries(all('SELECT k,v FROM stats').map((r) => [r.k, r.v]))
-let persona = ''
-try { persona = String(db.prepare("SELECT v FROM meta WHERE k='persona'").get()?.v ?? '') } catch { persona = '' }
-
-const bundle = {
-  exportedAt: new Date().toISOString(),
-  source: dbPath,
-  counts: { entries: entries.length, facts: facts.length, diary: diary.length, scenes: scenes.length },
-  persona,
-  facts,
-  scenes,
-  diary,
-  entries,
-  stats,
-}
 
 writeFileSync(join(outDir, 'memory.json'), `${JSON.stringify(bundle, null, 2)}\n`, 'utf8')
 

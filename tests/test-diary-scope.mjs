@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, linkSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, linkSync, symlinkSync, existsSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -363,6 +363,62 @@ test('ordinary snapshot export preserves legacy behavior without sharing scoped 
   }
   const readback = keep(new DatabaseSync(dbPath, {readOnly: true}))
   assert.equal(readback.prepare('SELECT text FROM scoped_diary WHERE space=?').get('default').text, 'SCOPED_DIARY_EXPORT_FIXTURE')
+})
+
+test('snapshot export refuses unreadable sections without creating or overwriting outputs', t => {
+  const { root, keep } = diaryFixture(t, 'whale-export-errors-')
+  const script = fileURLToPath(new URL('../scripts/export-memory.mjs', import.meta.url))
+  const source = [
+    ['facts', 'CREATE TABLE facts(id,f)'],
+    ['diary', 'CREATE TABLE diary(day,text)'],
+    ['scenes', 'CREATE TABLE scenes(topic,body,n,updated)'],
+    ['entries', 'CREATE TABLE entries(id,u,a,t,w,emo,hot,space)'],
+    ['stats', 'CREATE TABLE stats(k,v)'],
+    ['meta', 'CREATE TABLE meta(k,v)'],
+  ]
+  for (const [kind, schema, section] of [
+    ...source.map(([name]) => [name, source.filter(([key]) => key !== name).map(([, sql]) => sql), name]),
+    ['unrelated', ['CREATE TABLE unrelated(v)'], 'facts'],
+    ['old-entries', source.map(([name, sql]) => name === 'entries'
+      ? "CREATE TABLE entries(id,u,a,t,w,emo,hot); INSERT INTO entries VALUES(1,'SYNTHETIC','ANSWER',1,1,'[]',1)" : sql), 'entries'],
+    ['invalid-emo', [...source.map(([, sql]) => sql), "INSERT INTO entries VALUES(1,'SYNTHETIC','ANSWER',1,1,'[INVALID',1,'default')"], 'entries'],
+  ]) {
+    const path = join(root, kind + '.db')
+    const db = keep(new DatabaseSync(path))
+    db.exec(schema.join(';'))
+    db.close()
+    const before = createHash('sha256').update(readFileSync(path)).digest('hex')
+    const out = join(root, kind + '-fresh')
+    const result = spawnSync(process.execPath, [script, '--db', path, '--out', out], { encoding: 'utf8', env: {...process.env, NODE_NO_WARNINGS: '1'} })
+    assert.equal(result.status, 2, kind)
+    assert.equal(result.stdout, '', kind)
+    assert.deepEqual(JSON.parse(result.stderr), {ok: false, reason: 'source-read-failed', section}, kind)
+    assert.equal(existsSync(out), false, kind)
+    // Existing snapshots must survive a failed export byte-for-byte.
+    mkdirSync(out)
+    for (const name of ['memory.json', 'memory.md']) writeFileSync(join(out, name), 'UNCHANGED')
+    const repeat = spawnSync(process.execPath, [script, '--db', path, '--out', out], { encoding: 'utf8', env: {...process.env, NODE_NO_WARNINGS: '1'} })
+    assert.equal(repeat.status, 2, kind)
+    for (const name of ['memory.json', 'memory.md']) assert.equal(readFileSync(join(out, name), 'utf8'), 'UNCHANGED', kind)
+    assert.equal(createHash('sha256').update(readFileSync(path)).digest('hex'), before, kind)
+  }
+})
+
+test('a valid empty current store is still a successful zero-count snapshot', t => {
+  const { root, keep } = diaryFixture(t, 'whale-export-empty-')
+  const memoryDir = join(root, 'store')
+  const dbPath = join(memoryDir, 'memory.db')
+  const db = keep(openMemory({ memoryDir, dbPath, config: {} }))
+  db.close()
+  const out = join(root, 'export')
+  const script = fileURLToPath(new URL('../scripts/export-memory.mjs', import.meta.url))
+  const before = createHash('sha256').update(readFileSync(dbPath)).digest('hex')
+  const result = JSON.parse(execFileSync(process.execPath, [script, '--db', dbPath, '--out', out], { encoding: 'utf8' }))
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.counts, {entries: 0, facts: 0, diary: 0, scenes: 0})
+  assert.equal(existsSync(join(out, 'memory.md')), true)
+  assert.equal(JSON.parse(readFileSync(join(out, 'memory.json'), 'utf8')).persona, '')
+  assert.equal(createHash('sha256').update(readFileSync(dbPath)).digest('hex'), before)
 })
 
 test('dedicated custom databases work independently; neither copies nor shared files inherit approval', async t => {
