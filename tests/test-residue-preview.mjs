@@ -112,3 +112,34 @@ test('preview requires both an explicit snapshot and space', t => {
     assert.deepEqual(readdirSync(dir), ['snapshot.db'])
   }
 })
+
+test('preview counts stored bytes after an embedded NUL without disclosing content', t => {
+  const { dir, p } = fixture(t)
+  const db = new DatabaseSync(p)
+  const replies = [null, '', ' \t\r\n ', '\0REPLY_FIXTURE', ' \t\0REPLY_FIXTURE ', '\0', 'VISIBLE\0TAIL_FIXTURE']
+  try {
+    db.exec('CREATE TABLE entries(u TEXT,a TEXT,space TEXT);')
+    const insert = db.prepare('INSERT INTO entries VALUES (?,?,?)')
+    for (const [i, reply] of replies.entries())
+      insert.run(GENERATED_INPUT_PREFIXES[0]+'USER_FIXTURE'+i, reply, 'default')
+    insert.run(GENERATED_INPUT_PREFIXES[0]+'OTHER_SPACE_FIXTURE', '\0SECRET_FIXTURE', 'alt')
+    insert.run('ordinary message', '\0SECRET_FIXTURE', 'default')
+  } finally { db.close() }
+  const before = readFileSync(p)
+  const r = invoke(p)
+  assert.equal(r.status, 0, r.stderr)
+  const result = JSON.parse(r.stdout)
+  assert.equal(result.scopedEntries, 8)
+  assert.equal(result.matchedRows, 7)
+  assert.equal(result.distinctUserTexts, 7)
+  assert.equal(result.withAssistant, 4)
+  assert.deepEqual(result.prefixes[0], {
+    prefix:GENERATED_INPUT_PREFIXES[0],matches:7,distinctUserTexts:7,withAssistant:4,withoutAssistant:3,
+  })
+  assert.ok(result.prefixes.slice(1).every(row=>row.matches===0&&row.withAssistant===0))
+  assert.deepEqual(result.provenance,{authority:'unavailable',unknownRows:7,verifiedGeneratedRows:null})
+  assert.equal(result.classification,'prefix-candidates-not-deletion-approval')
+  assert.doesNotMatch(r.stdout,/REPLY_FIXTURE|USER_FIXTURE|TAIL_FIXTURE|SECRET_FIXTURE|snapshot\.db/)
+  assert.deepEqual(readFileSync(p),before)
+  assert.deepEqual(readdirSync(dir),['snapshot.db'])
+})

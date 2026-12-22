@@ -46,7 +46,7 @@ function preview({ snapshot, space }) {
       ON e.space = ? AND substr(e.u,1,length(p.prefix)) = p.prefix
     )
     SELECT p.prefix, COUNT(c.u) AS matches, COUNT(DISTINCT c.u) AS distinctUserTexts,
-      COALESCE(SUM(CASE WHEN length(trim(c.a, char(9)||char(10)||char(13)||' ')) > 0 THEN 1 ELSE 0 END),0) AS withAssistant
+      COALESCE(SUM(CASE WHEN length(CAST(trim(c.a, char(9)||char(10)||char(13)||' ') AS BLOB)) > 0 THEN 1 ELSE 0 END),0) AS withAssistant
     FROM prefixes AS p LEFT JOIN candidates AS c ON c.prefix=p.prefix
     GROUP BY p.n,p.prefix ORDER BY p.n`).all(JSON.stringify(GENERATED_INPUT_PREFIXES),space)
     const distinct = db.prepare(`SELECT COUNT(DISTINCT u) AS n FROM entries
