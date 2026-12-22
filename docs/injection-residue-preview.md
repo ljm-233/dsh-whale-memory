@@ -20,6 +20,6 @@ node scripts/preview-injection-residue.mjs --snapshot ./synthetic.snapshot.db --
 
 ## 怎么读结果
 
-- `scopedEntries` 是所选空间的总条数；`matchedRows` 是前缀候选条数；`distinctUserTexts` 是候选中不同用户侧文本的数量。当前 [共享前缀表](../lib/domain/generated-input.mjs) 有六项。旧统计若只数其中两项或五项，不能直接对比。
+- `scopedEntries` 是所选空间的总条数；`matchedRows` 是前缀候选条数；`distinctUserTexts` 是候选中不同用户侧文本的数量。空间 ID 和不同用户侧文本均按精确值比较，不受快照列的大小写不敏感或忽略末尾空格的排序规则影响。当前 [共享前缀表](../lib/domain/generated-input.mjs) 有六项。旧统计若只数其中两项或五项，不能直接对比。
 - `withAssistant` 只数助手侧去掉首尾空格、制表符、回车和换行后仍有内容的条目；各前缀的 `withoutAssistant` 统计其余候选。按去除这些首尾空白后的存储字节判定，内含 NUL 字节也计为有内容；不判断回复是否有效、质量或保留价值。输出不带对话正文。
 - `provenance.authority` 为 `unavailable`，`unknownRows` 等于 `matchedRows`。`verifiedGeneratedRows: null` 表示无法确认生成来源，不是证实有零条生成记录。前缀匹配既不能证明是注入文本，也不是清理依据。

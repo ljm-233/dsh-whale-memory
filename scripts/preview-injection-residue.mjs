@@ -44,15 +44,15 @@ function preview({ snapshot, space }) {
       SELECT value, key FROM json_each(?)
     ), candidates AS (
       SELECT p.prefix, e.u, e.a FROM prefixes AS p JOIN entries AS e
-      ON e.space = ? AND substr(e.u,1,length(p.prefix)) = p.prefix
+      ON e.space COLLATE BINARY = ? AND substr(e.u,1,length(p.prefix)) = p.prefix
     )
-    SELECT p.prefix, COUNT(c.u) AS matches, COUNT(DISTINCT c.u) AS distinctUserTexts,
+    SELECT p.prefix, COUNT(c.u) AS matches, COUNT(DISTINCT c.u COLLATE BINARY) AS distinctUserTexts,
       COALESCE(SUM(CASE WHEN length(CAST(trim(c.a, char(9)||char(10)||char(13)||' ') AS BLOB)) > 0 THEN 1 ELSE 0 END),0) AS withAssistant
     FROM prefixes AS p LEFT JOIN candidates AS c ON c.prefix=p.prefix
     GROUP BY p.n,p.prefix ORDER BY p.n`).all(JSON.stringify(GENERATED_INPUT_PREFIXES),space)
-    const distinct = db.prepare(`SELECT COUNT(DISTINCT u) AS n FROM entries
-      WHERE space = ? AND EXISTS (SELECT 1 FROM json_each(?) WHERE substr(u,1,length(value))=value)`).get(space,JSON.stringify(GENERATED_INPUT_PREFIXES)).n
-    const scoped = db.prepare('SELECT COUNT(*) AS n FROM entries WHERE space = ?').get(space).n
+    const distinct = db.prepare(`SELECT COUNT(DISTINCT u COLLATE BINARY) AS n FROM entries
+      WHERE space COLLATE BINARY = ? AND EXISTS (SELECT 1 FROM json_each(?) WHERE substr(u,1,length(value))=value)`).get(space,JSON.stringify(GENERATED_INPUT_PREFIXES)).n
+    const scoped = db.prepare('SELECT COUNT(*) AS n FROM entries WHERE space COLLATE BINARY = ?').get(space).n
     const normalized=report.map(row=>({
       prefix:row.prefix, matches:row.matches, distinctUserTexts:row.distinctUserTexts,
       withAssistant:row.withAssistant, withoutAssistant:row.matches-row.withAssistant,
@@ -60,7 +60,7 @@ function preview({ snapshot, space }) {
     // The known prefixes are disjoint. Verify counts still represent unique
     // rows if a later writer change introduces overlapping prefixes.
     const uniqueRows = db.prepare(`SELECT COUNT(*) AS n FROM entries
-      WHERE space = ? AND EXISTS (SELECT 1 FROM json_each(?) WHERE substr(u,1,length(value))=value)`).get(space,JSON.stringify(GENERATED_INPUT_PREFIXES)).n
+      WHERE space COLLATE BINARY = ? AND EXISTS (SELECT 1 FROM json_each(?) WHERE substr(u,1,length(value))=value)`).get(space,JSON.stringify(GENERATED_INPUT_PREFIXES)).n
     if (normalized.reduce((n,row)=>n+row.matches,0)!==uniqueRows) throw Error('overlapping-prefixes')
     return { mode:'snapshot-read-only', scopedEntries:scoped, matchedRows:uniqueRows, distinctUserTexts:distinct,
       withAssistant:normalized.reduce((n,row)=>n+row.withAssistant,0), prefixes:normalized,
