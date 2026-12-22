@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, linkSync, lstatSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -142,4 +142,41 @@ test('preview counts stored bytes after an embedded NUL without disclosing conte
   assert.doesNotMatch(r.stdout,/REPLY_FIXTURE|USER_FIXTURE|TAIL_FIXTURE|SECRET_FIXTURE|snapshot\.db/)
   assert.deepEqual(readFileSync(p),before)
   assert.deepEqual(readdirSync(dir),['snapshot.db'])
+})
+
+// A hard link has its own pathname but no independent SQLite bytes. In WAL
+// mode the alternate pathname can have no sidecars while the original does.
+test('preview refuses both names of a multiply linked detached snapshot', t => {
+  const { dir, p, before } = detachedFixture(t)
+  const alias = join(dir, 'snapshot-hardlink.db')
+  linkSync(p, alias)
+  assert.equal(lstatSync(p).nlink, 2)
+  assertRefuses(invoke(alias), /不能是链接/)
+  assertRefuses(invoke(p), /不能是链接/)
+  assert.deepEqual(readFileSync(alias), before)
+  assert.deepEqual(readFileSync(p), before)
+  assert.deepEqual(readdirSync(dir).sort(), ['snapshot-hardlink.db', 'snapshot.db'])
+})
+
+test('preview refuses a WAL source under a detached-looking hardlink pathname', t => {
+  const { dir, p } = fixture(t)
+  const alias = join(dir, 'snapshot-hardlink.db')
+  const db = new DatabaseSync(p)
+  try {
+    db.exec('PRAGMA journal_mode=WAL; CREATE TABLE entries(u TEXT,a TEXT,space TEXT);')
+    const insert = db.prepare('INSERT INTO entries VALUES (?,?,?)')
+    insert.run(GENERATED_INPUT_PREFIXES[0]+'FIRST_FIXTURE','reply','default')
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0;')
+    linkSync(p, alias)
+    insert.run(GENERATED_INPUT_PREFIXES[0]+'SECOND_FIXTURE','reply','default')
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entries').get().n, 2)
+    assert.equal(lstatSync(alias).nlink, 2)
+    assert.ok(readdirSync(dir).includes('snapshot.db-wal'))
+    assert.ok(!readdirSync(dir).some(name => name.startsWith('snapshot-hardlink.db-')))
+    const names = readdirSync(dir).sort()
+    const before = names.map(name => readFileSync(join(dir, name)))
+    assertRefuses(invoke(alias), /不能是链接/)
+    assert.deepEqual(readdirSync(dir).sort(), names)
+    assert.deepEqual(names.map(name => readFileSync(join(dir, name))), before)
+  } finally { db.close() }
 })

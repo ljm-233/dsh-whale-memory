@@ -21,7 +21,8 @@ function present(file) {
   catch (error) { if (error?.code === 'ENOENT') return false; throw error }
 }
 function detached(snapshot) {
-  if (!lstatSync(snapshot).isFile()) throw Error('invalid-snapshot')
+  const entry = lstatSync(snapshot)
+  if (!entry.isFile() || entry.nlink !== 1) throw Error('invalid-snapshot')
   const canonical = realpathSync.native(snapshot)
   for (const tail of ['-wal', '-shm', '-journal']) {
     if (present(canonical + tail)) throw Error('snapshot-has-sidecar')
@@ -73,7 +74,7 @@ try {
 } catch (error) {
   const messages = {
     'invalid-args':'用法：node scripts/preview-injection-residue.mjs --snapshot <独立 SQLite 快照路径> --space <空间>',
-    'invalid-snapshot':'快照必须是普通文件，不能是链接。',
+    'invalid-snapshot':'快照必须是单链接普通文件，不能是链接。',
     'snapshot-has-sidecar':'发现 SQLite 附属文件；请先用 SQLite 备份生成独立快照。',
     'unsupported-schema':'快照不包含受支持的 entries(u,a,space) 结构。',
     'overlapping-prefixes':'检测到重叠前缀，停止统计以免重复计数。',
