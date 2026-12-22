@@ -701,6 +701,62 @@ if (approvedTools.size === 0 && process.env.WHALE_REQUIRE_TOOL_TEST !== '1') {
   console.log('OK 任务栈开机对齐')
 }
 
+
+const literalSpace = 'literal-search-fixture'
+const literalOther = 'literal-search-other'
+const literalRows = [
+  ['电量5%', '', 0], ['电量50', '', 0],
+  ['A_B ZX', '', 0], ['A0B ZX', '', 0],
+  ['literal ! marks', '', 0], ['雪洲曾见彩塔', '', 0],
+  ['无关普通', '', 1], ['assistant fixture', '确认5% U_T!', 1],
+  ['alternate A_B ZX', 'alt5%', 1, true],
+  ['mix!%_ TEST', '', 0], ['ALPHA', '', 0], ['alt nothing', '', 1, true],
+]
+const literalCases = [
+  ['%', [1,8,10]], ['_', [3,8,10]], ['5%', [1,8]], ['A_', [3]],
+  ['A_B', [3]], ['A_ZX', [3], []], ['U_', [8]], ['!', [5,8,10]],
+  ['!_', []], ['mix!%_', [10]], ['雪洲彩塔', [6], []], ['alpha', [11]],
+  ['不存在的合成词', []], ['', [1,2,3,4,5,6,7,8,10,11]],
+]
+const ordered = xs => xs.slice().sort((a,b) => a-b)
+
+{
+  const seed = new DatabaseSync(join(dir,'memory.db'))
+  const ftsSchema = seed.prepare("SELECT sql FROM sqlite_schema WHERE name='entries_fts'").get()?.sql
+  assert.ok(ftsSchema,'fixture must start with real FTS')
+  const insert = seed.prepare('INSERT INTO entries(u,a,t,w,emo,hot,space) VALUES(?,?,?,?,?,?,?)')
+  const literalIds = literalRows.map(([u,a,hot,other],i)=>Number(insert.run(
+    u,a,now+i,1,'[]',hot,other?literalOther:literalSpace).lastInsertRowid))
+  try {
+    for (const indexed of [true,false]) {
+      if (!indexed) seed.exec('DROP TABLE entries_fts')
+      for (const [keyword,withFts,withoutFts=withFts] of literalCases) {
+        const expected = indexed?withFts:withoutFts
+        const count=(hot)=>expected.filter(i=>literalRows[i-1][2]===hot).length
+        for (const [zone,hot] of [['cold',0],['hot',1]]) {
+          const r = await call('/dsh-whale-memory/entries','GET',
+            '?zone='+zone+'&space='+encodeURIComponent(literalSpace)+'&keyword='+encodeURIComponent(keyword))
+          const label=JSON.stringify({indexed,keyword,zone})
+          assert.equal(r.status,200,label)
+          const wanted = expected.filter(i=>literalRows[i-1][2]===hot).map(i=>literalIds[i-1])
+          assert.deepEqual(ordered(r.body.items.map(x=>x.id)),ordered(wanted),label)
+          assert.equal(r.body.total,wanted.length,label)
+          assert.equal(r.body.shown,wanted.length,label)
+          assert.deepEqual(r.body.counts,{hot:count(1),cold:count(0)},label)
+        }
+      }
+    }
+  } finally {
+    try {
+      if (!seed.prepare("SELECT 1 FROM sqlite_schema WHERE name='entries_fts'").get()) {
+        seed.exec(ftsSchema)
+        seed.exec("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
+      }
+    } finally { seed.close() }
+  }
+  console.log('OK entries literal keyword and hot/cold counts')
+}
+
 console.log('\n全部通过')
 
 

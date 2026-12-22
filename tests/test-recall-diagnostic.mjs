@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openMemory } from '../lib/core/schema.mjs'
-import { keywordIds, searchEntries } from '../lib/core/entries.mjs'
+import { keywordIds, searchEntries, diagnoseCardRecall } from '../lib/core/entries.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'whale-recall-diagnostic-'))
 const source = join(root, 'source.db')
@@ -16,6 +16,25 @@ const offSnapshot = join(root, 'fts-off.snapshot.db')
 const alternateSnapshot = join(root, 'fts-alternate.snapshot.db')
 const cli = fileURLToPath(new URL('../scripts/diagnose-recall.mjs', import.meta.url))
 const candidateScope = { space: 'scoped-candidate-space', zone: 'cold', owner: 'scoped-fixture' }
+
+const literalSpace = 'literal-search-fixture'
+const literalOther = 'literal-search-other'
+const literalRows = [
+  ['电量5%', '', 0], ['电量50', '', 0],
+  ['A_B ZX', '', 0], ['A0B ZX', '', 0],
+  ['literal ! marks', '', 0], ['雪洲曾见彩塔', '', 0],
+  ['无关普通', '', 1], ['assistant fixture', '确认5% U_T!', 1],
+  ['alternate A_B ZX', 'alt5%', 1, true],
+  ['mix!%_ TEST', '', 0], ['ALPHA', '', 0], ['alt nothing', '', 1, true],
+]
+const literalCases = [
+  ['%', [1,8,10]], ['_', [3,8,10]], ['5%', [1,8]], ['A_', [3]],
+  ['A_B', [3]], ['A_ZX', [3], []], ['U_', [8]], ['!', [5,8,10]],
+  ['!_', []], ['mix!%_', [10]], ['雪洲彩塔', [6], []], ['alpha', [11]],
+  ['不存在的合成词', []], ['', [1,2,3,4,5,6,7,8,10,11]],
+]
+const ordered = xs => xs.slice().sort((a,b) => a-b)
+
 const defaults = ['--db', snapshot]
 const run = (args, keyword) => {
   const r = spawnSync(process.execPath, [cli, ...args, ...(keyword === undefined ? [] : ['--keyword-stdin'])],
@@ -26,6 +45,7 @@ const run = (args, keyword) => {
 try {
   const db = openMemory({ memoryDir: root, dbPath: source, config: {}, space: () => 'sandbox' })
   let target, otherSpace, fallback, exactFromCap, chunkFromCap, exactPriority, fallbackExcluded, exactOutside
+  let literalIds
   let missingPosting, postingCompetitor, unrelatedPosting, quotePosting, astralPosting, casePosting
   let fallbackWithoutPosting, cappedPosting, assistantPosting
   const inScope = []
@@ -68,6 +88,9 @@ try {
     assert.deepEqual(ids('松林山道维护'), [exactPriority], 'an exact match in scope still wins over the fallback branch')
     assert.deepEqual(ids('雪山缆车巡检', { zone: 'cold' }).sort((a, b) => a - b),
       [exactOutside, exactOtherOwner], 'unchanged intentional lack of a space/owner filter on direct callers')
+
+    literalIds = literalRows.map(([u,a,hot,other],i) => Number(add.run(
+      u,a,fixedTime+i,1,'[]',hot,'literal-owner',other?literalOther:literalSpace).lastInsertRowid))
     db.prepare('VACUUM INTO ?').run(snapshot)
 
     // Preserve source text but remove only a target's posting. A competing exact
@@ -202,6 +225,32 @@ try {
     const report = JSON.parse(r.stdout)
     assert.equal(report.outcome, expected)
     assert.equal(report.replay, null)
+  }
+
+  for (const [p,indexed] of [[snapshot,true],[offSnapshot,false]]) {
+    const pinned = readFileSync(p)
+    const synthetic = new DatabaseSync(p,{readOnly:true})
+    try {
+      assert.equal(Boolean(synthetic.prepare("SELECT 1 FROM sqlite_schema WHERE name='entries_fts'").get()),indexed)
+      for (const [keyword,withFts,withoutFts=withFts] of literalCases) {
+        const selected = indexed?withFts:withoutFts
+        const expected = selected.map(i=>literalIds[i-1])
+        const actual = searchEntries(synthetic,{space:literalSpace,keyword,limit:100}).map(r=>r.id)
+        assert.deepEqual(ordered(actual),ordered(expected),JSON.stringify({indexed,keyword}))
+        // Card mode has limit <=8; don't conflate blank-query cap with keyword semantics.
+        if (!keyword) continue
+        for (const [i,targetId] of literalIds.entries()) {
+          const outcome=diagnoseCardRecall(synthetic,{space:literalSpace,keyword,targetId,limit:8}).outcome
+          assert.equal(outcome,literalRows[i][3]?'excluded-by-scope':selected.includes(i+1)?'returned':'not-in-candidates',JSON.stringify({indexed,keyword,i}))
+        }
+      }
+    } finally { synthetic.close() }
+    for (const [keyword,id,expected] of [['%',literalIds[3],'not-in-candidates'],['U_',literalIds[7],'returned']]) {
+      const r=run(['--db',p,'--space',literalSpace,'--id',String(id),'--limit','8'],keyword)
+      assert.equal(r.status,0,r.stderr)
+      assert.deepEqual(JSON.parse(r.stdout).replay,{outcome:expected,limit:8})
+    }
+    assert.deepEqual(readFileSync(p),pinned,'literal search does not mutate snapshot')
   }
   const missing = run(['--db', join(root, 'must-not-exist.db'), '--space', 'sandbox', '--id', '1'])
   assert.equal(missing.status, 1)
