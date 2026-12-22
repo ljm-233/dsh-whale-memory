@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, linkSync, symlinkSync, existsSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, linkSync, symlinkSync, existsSync, writeFileSync, lstatSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -751,4 +751,67 @@ test('owner diary routes deny a mismatched custom store without changing either 
   })
   assert.deepEqual(peers.map(instanceId), ids)
   assert.deepEqual(peers.map(digest), before)
+})
+
+function outputFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'whale-export-output-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'memory.db')
+  const db = new DatabaseSync(source)
+  try {
+    db.exec(`CREATE TABLE facts(id,f);
+      CREATE TABLE diary(day,text);
+      CREATE TABLE scenes(topic,body,n,updated);
+      CREATE TABLE entries(id,u,a,t,w,emo,hot,space);
+      CREATE TABLE stats(k,v);
+      CREATE TABLE meta(k,v);
+      INSERT INTO facts VALUES(1,'fixture fact');`)
+  } finally { db.close() }
+  const original = createHash('sha256').update(readFileSync(source)).digest('hex')
+  const out = join(root, 'out')
+  const run = () => spawnSync(process.execPath, [
+    fileURLToPath(new URL('../scripts/export-memory.mjs', import.meta.url)), '--db', source, '--out', out,
+  ], { encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1' } })
+  return { source, original, out, run }
+}
+
+for (const name of ['memory.json', 'memory.md']) {
+  for (const kind of ['directory', 'hardlink', 'symlink']) {
+    test(`export refuses ${kind} at ${name} before either output is written`, { skip: kind === 'symlink' && process.platform === 'win32' ? 'Windows symbolic link privilege not assumed' : false }, t => {
+      const { source, original, out, run } = outputFixture(t)
+      mkdirSync(out)
+      const other = name === 'memory.json' ? 'memory.md' : 'memory.json'
+      writeFileSync(join(out, other), 'prior snapshot')
+      const target = join(out, name)
+      if (kind === 'directory') mkdirSync(target)
+      else if (kind === 'hardlink') linkSync(source, target)
+      else symlinkSync(source, target, 'file')
+      const result = run()
+      assert.equal(createHash('sha256').update(readFileSync(source)).digest('hex'), original, 'source bytes unchanged')
+      assert.equal(readFileSync(join(out, other), 'utf8'), 'prior snapshot', 'other output untouched')
+      assert.equal(result.status, 2, result.stderr)
+      assert.equal(result.stdout, '')
+      assert.deepEqual(JSON.parse(result.stderr), { ok: false, reason: 'unsafe-output-entry', file: name })
+      const entry = lstatSync(target)
+      if (kind === 'directory') assert.ok(entry.isDirectory())
+      if (kind === 'hardlink') assert.ok(entry.isFile() && entry.nlink >= 2)
+      if (kind === 'symlink') assert.ok(entry.isSymbolicLink())
+    })
+  }
+}
+
+test('export creates fresh ordinary files and can overwrite both regular snapshots', t => {
+  const { source, original, out, run } = outputFixture(t)
+  for (let i = 0; i < 2; ++i) {
+    if (i) {
+      writeFileSync(join(out, 'memory.json'), 'prior JSON')
+      writeFileSync(join(out, 'memory.md'), 'prior Markdown')
+    }
+    const result = run()
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(JSON.parse(result.stdout).ok, true)
+    assert.deepEqual(JSON.parse(readFileSync(join(out, 'memory.json'), 'utf8')).facts, ['fixture fact'])
+    assert.match(readFileSync(join(out, 'memory.md'), 'utf8'), /fixture fact/)
+    assert.equal(createHash('sha256').update(readFileSync(source)).digest('hex'), original)
+  }
 })
