@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openMemory } from '../lib/core/schema.mjs'
-import { searchEntries } from '../lib/core/entries.mjs'
+import { keywordIds, searchEntries } from '../lib/core/entries.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'whale-recall-diagnostic-'))
 const source = join(root, 'source.db')
 const snapshot = join(root, 'synthetic.snapshot.db')
+const postingSnapshot = join(root, 'posting.snapshot.db')
+const offSnapshot = join(root, 'fts-off.snapshot.db')
+const alternateSnapshot = join(root, 'fts-alternate.snapshot.db')
 const cli = fileURLToPath(new URL('../scripts/diagnose-recall.mjs', import.meta.url))
 const candidateScope = { space: 'scoped-candidate-space', zone: 'cold', owner: 'scoped-fixture' }
 const defaults = ['--db', snapshot]
@@ -22,6 +26,9 @@ const run = (args, keyword) => {
 try {
   const db = openMemory({ memoryDir: root, dbPath: source, config: {}, space: () => 'sandbox' })
   let target, otherSpace, fallback, exactFromCap, chunkFromCap, exactPriority, fallbackExcluded, exactOutside
+  let missingPosting, postingCompetitor, unrelatedPosting, quotePosting, astralPosting, casePosting
+  let fallbackWithoutPosting, cappedPosting, assistantPosting
+  const inScope = []
   try {
     const add = db.prepare('INSERT INTO entries(u,a,t,w,emo,hot,owner,space) VALUES(?,?,?,?,?,?,?,?)')
     const fixedTime = Date.UTC(2031, 0, 1)
@@ -62,9 +69,45 @@ try {
     assert.deepEqual(ids('雪山缆车巡检', { zone: 'cold' }).sort((a, b) => a - b),
       [exactOutside, exactOtherOwner], 'unchanged intentional lack of a space/owner filter on direct callers')
     db.prepare('VACUUM INTO ?').run(snapshot)
+
+    // Preserve source text but remove only a target's posting. A competing exact
+    // hit suppresses the fallback, reproducing the ambiguous ordinary outcome.
+    const missingText = '蓝鲸灯塔温标完成'
+    missingPosting = addRow(missingText, 1)
+    postingCompetitor = addRow('灯塔温标对照', 2)
+    unrelatedPosting = addRow('松鼠邮递', 1)
+    quotePosting = addRow('风筝"温标', 1)
+    astralPosting = addRow('𠀀灯塔', 1)
+    casePosting = addRow('lighthouse fixture', 1)
+    const discardPosting = db.prepare("INSERT INTO entries_fts(entries_fts,rowid,u,a) VALUES('delete',?,?,?)")
+    discardPosting.run(missingPosting, missingText, '')
+    const fallbackText = '霞光桥墩维修完成'
+    fallbackWithoutPosting = addRow(fallbackText, 1)
+    discardPosting.run(fallbackWithoutPosting, fallbackText, '')
+    assistantPosting = Number(add.run('对照用户', '极光温计', fixedTime, 1, '[]', 1, '', 'sandbox').lastInsertRowid)
+    db.exec('BEGIN')
+    for (let i = 0; i < 501; i++) inScope.push(addRow('新月温标 样例 ' + i, 1))
+    db.exec('COMMIT')
+    db.prepare('VACUUM INTO ?').run(postingSnapshot)
+    db.exec('DROP TABLE entries_fts')
+    db.prepare('VACUUM INTO ?').run(offSnapshot)
+    db.exec("CREATE VIRTUAL TABLE entries_fts USING fts5(u,a,content='entries',content_rowid='id',tokenize='unicode61')")
+    db.exec("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
+    db.prepare('VACUUM INTO ?').run(alternateSnapshot)
   } finally { db.close() }
 
+  // Select an actually capped ID from the same snapshot, rather than relying on
+  // FTS's unspecified candidate order remaining unchanged across VACUUM.
+  const cappedDb = new DatabaseSync(postingSnapshot, { readOnly: true })
+  try {
+    const capped = new Set(keywordIds(cappedDb, '新月温标', { allowRepair: false }))
+    assert.equal(capped.size, 500)
+    cappedPosting = inScope.find(id => !capped.has(id))
+    assert.ok(cappedPosting)
+  } finally { cappedDb.close() }
+
   const before = readFileSync(snapshot)
+  const postingBefore = [postingSnapshot, offSnapshot, alternateSnapshot].map(p => readFileSync(p))
   const filesBefore = readdirSync(root).sort()
   const replay = (id, keyword, extra = [], space = 'sandbox') => {
     const r = run([...defaults, '--space', space, '--id', String(id), ...extra], keyword)
@@ -97,12 +140,64 @@ try {
   assert.equal(scopedReplay(exactPriority, '松林山道维护'), 'returned')
   assert.equal(scopedReplay(fallbackExcluded, '松林山道维护'), 'not-in-candidates')
   assert.deepEqual(readFileSync(snapshot), before)
+  const postingReplay = (id, keyword, { db = postingSnapshot, evidence = true, extra = [] } = {}) => {
+    const r = run(['--db', db, '--space', 'sandbox', '--id', String(id),
+      ...(evidence ? ['--posting-evidence'] : []), ...extra], keyword)
+    assert.equal(r.status, 0, r.stderr)
+    const result = JSON.parse(r.stdout)
+    assert.deepEqual(Object.keys(result).sort(), ['outcome', 'replay', 'storeEvidence', 'toolEvidence'])
+    assert.equal(result.outcome, 'snapshot-replay')
+    assert.ok(!r.stdout.includes(db) && !r.stdout.includes('温标') && !r.stdout.includes('邮递'))
+    return result.replay
+  }
+  // The ordinary report remains unchanged and cannot distinguish these causes.
+  assert.deepEqual(postingReplay(missingPosting, '灯塔温标', { evidence: false }),
+    { outcome: 'not-in-candidates', limit: 3 })
+  assert.deepEqual(postingReplay(unrelatedPosting, '灯塔温标', { evidence: false }),
+    { outcome: 'not-in-candidates', limit: 3 })
+  assert.deepEqual(postingReplay(missingPosting, '灯塔温标'),
+    { outcome: 'not-in-candidates', limit: 3, exactPostingEvidence: 'missing' })
+  assert.deepEqual(postingReplay(unrelatedPosting, '灯塔温标'),
+    { outcome: 'not-in-candidates', limit: 3, exactPostingEvidence: 'not-applicable' })
+  assert.deepEqual(postingReplay(postingCompetitor, '灯塔温标'),
+    { outcome: 'returned', limit: 3, exactPostingEvidence: 'present' })
+  assert.deepEqual(postingReplay(fallbackWithoutPosting, '霞光桥墩'),
+    { outcome: 'returned', limit: 3, exactPostingEvidence: 'missing' })
+  assert.deepEqual(postingReplay(assistantPosting, '极光温计'),
+    { outcome: 'returned', limit: 3, exactPostingEvidence: 'present' })
+  assert.equal(postingReplay(cappedPosting, '新月温标').outcome, 'not-in-candidates')
+  assert.equal(postingReplay(cappedPosting, '新月温标').exactPostingEvidence, 'present')
+  assert.deepEqual(postingReplay(target, '灯塔巡检'),
+    { outcome: 'outside-return-limit', limit: 3, exactPostingEvidence: 'present' })
+  // No extra evidence when scope/absence already explains the replay.
+  assert.deepEqual(postingReplay(otherSpace, '灯塔巡检'), { outcome: 'excluded-by-scope', limit: 3 })
+  assert.deepEqual(postingReplay(postingCompetitor, '灯塔温标', { extra: ['--owner', 'other-fixture'] }),
+    { outcome: 'excluded-by-scope', limit: 3 })
+  assert.deepEqual(postingReplay(postingCompetitor, '灯塔温标', { extra: ['--zone', 'cold'] }),
+    { outcome: 'excluded-by-scope', limit: 3 })
+  assert.deepEqual(postingReplay(999999, '灯塔温标'), { outcome: 'target-not-in-snapshot', limit: 3 })
+  assert.equal(postingReplay(postingCompetitor, '温标').exactPostingEvidence, 'not-applicable')
+  assert.equal(postingReplay(quotePosting, '风筝"温标').exactPostingEvidence, 'not-applicable')
+  assert.equal(postingReplay(astralPosting, '𠀀灯塔').exactPostingEvidence, 'not-applicable')
+  assert.equal(postingReplay(casePosting, 'LIGHTHOUSE').exactPostingEvidence, 'not-applicable')
+  assert.equal(postingReplay(casePosting, 'lighthouse').exactPostingEvidence, 'present')
+  assert.equal(postingReplay(postingCompetitor, '灯塔 温标').exactPostingEvidence, 'not-applicable')
+  assert.equal(postingReplay(postingCompetitor, undefined).exactPostingEvidence, 'not-applicable')
+  assert.deepEqual(postingReplay(postingCompetitor, '灯塔温标', { db: offSnapshot }),
+    { outcome: 'returned', limit: 3, exactPostingEvidence: 'unknown' })
+  assert.equal(postingReplay(postingCompetitor, '灯塔温标', { db: alternateSnapshot }).exactPostingEvidence, 'unknown')
+  const invalidId = run(['--db', postingSnapshot, '--space', 'sandbox', '--id', 'invalid', '--posting-evidence'], '灯塔温标')
+  assert.equal(invalidId.status, 1)
+  assert.ok(!invalidId.stderr.includes(postingSnapshot) && !invalidId.stderr.includes('温标'))
+  for (const [i, p] of [postingSnapshot, offSnapshot, alternateSnapshot].entries()) {
+    assert.deepEqual(readFileSync(p), postingBefore[i], 'posting evidence never modifies the snapshot')
+  }
   for (const [flag, value, expected] of [
     ['--tool-evidence', 'not-registered', 'tool-not-registered'],
     ['--tool-evidence', 'other', 'other-tool'],
     ['--store-evidence', 'different', 'different-store'],
   ]) {
-    const r = run(['--db', join(root, 'must-not-exist.db'), flag, value])
+    const r = run(['--db', join(root, 'must-not-exist.db'), flag, value, '--posting-evidence'])
     assert.equal(r.status, 0, r.stderr)
     const report = JSON.parse(r.stdout)
     assert.equal(report.outcome, expected)
