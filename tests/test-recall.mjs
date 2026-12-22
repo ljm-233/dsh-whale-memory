@@ -588,5 +588,114 @@ check('没有 agent 也能出卡', typeof noAgent === 'string' && noAgent.includ
   check('词里不留 LIKE 通配符', kwTermsOf('100%_test').every((w) => !w.includes('%') && !w.includes('_')))
 }
 
+// ---- 16. 完整事实块装不下时，只使用其他区块选完后的剩余预算 ----
+{
+  const render = (cap, { recent = false, task = '', long = true, dailyMax = 100 } = {}) => {
+    const d = freshDb()
+    const add = d.prepare('INSERT INTO facts(f,space,valid_until) VALUES(?,?,?)')
+    add.run('合成果实的颜色是青绿色', 'scope', null)
+    add.run('合成服务端口是 54321', 'scope', null)
+    const longFact = '很长的合成事实' + '内容'.repeat(300)
+    if (long) add.run(longFact, 'scope', null)
+    add.run('其他空间不应出现的信息', 'other', null)
+    add.run('已过期事实不能出现', 'scope', 1)
+    if (recent) d.prepare('INSERT INTO entries(u,a,t,space) VALUES(?,?,?,?)')
+      .run('近期对照对话内容', '合理回应', 100, 'scope')
+    const before = d.prepare('SELECT * FROM facts ORDER BY id').all()
+    const rec = createRecall(depsOf(d, {
+      space: () => 'scope', budgetChars: () => cap, includeWorkspace: false,
+      associationEnabled: () => false, cardMinGapMs: () => 0, cardDailyMax: () => dailyMax,
+      taskLine: () => task,
+    }))
+    const card = rec.card({session:{id:'residual-fixture'}})
+    const afterFirst = d.prepare("SELECT v FROM meta WHERE k='cardInject'").get()?.v
+    const repeat = rec.card({session:{id:'residual-fixture'}})
+    const afterSecond = d.prepare("SELECT v FROM meta WHERE k='cardInject'").get()?.v
+    const unchanged = JSON.stringify(before) === JSON.stringify(d.prepare('SELECT * FROM facts ORDER BY id').all())
+    check('剩余预算不超限、无跨空间/过期事实、原事实不改 (' + cap + ')',
+      card.length <= cap && !card.includes('其他空间') && !card.includes('已过期事实') && unchanged)
+    check('相同卡片幂等且不重复计数 (' + cap + ')', repeat === card && afterFirst === afterSecond)
+    const result = { card, longFact, state: afterSecond ? JSON.parse(afterSecond) : null }
+    d.close()
+    return result
+  }
+  const tight = render(40)
+  check('无完整事实可放时不生成空标题', tight.card === '')
+  const one = render(65)
+  check('65 字只补完整较新的可容纳事实', one.card.includes('- 合成服务端口是 54321') &&
+    !one.card.includes('青绿色') && !one.card.includes('很长的合成事实'))
+  const two = render(100)
+  check('100 字跳过超长事实仍可补两个完整短事实', two.card.includes('- 合成服务端口是 54321\n- 合成果实的颜色是青绿色') &&
+    !two.card.includes('很长的合成事实'))
+  const recent65 = render(65, {recent:true})
+  check('近期对话先分预算，不够补事实原卡不变', recent65.card.includes('近期对照对话内容') && !recent65.card.includes('已确认的关于用户的事实'))
+  const recent100 = render(100, {recent:true})
+  check('100 字保留近期对话，只补剩余空间中的一个事实', recent100.card.includes('近期对照对话内容') &&
+    recent100.card.includes('54321') && !recent100.card.includes('青绿色'))
+  const recent160 = render(160, {recent:true})
+  check('160 字同时保留近期和两个完整事实', recent160.card.includes('近期对照对话内容') &&
+    recent160.card.includes('54321') && recent160.card.includes('青绿色'))
+  const task = '手上：完成合成验收'
+  const withTask = render(100, {recent:true, task})
+  check('只用任务行与原近期区块选完后的剩余预算', withTask.card.includes(task) && withTask.card.includes('近期对照对话内容'))
+  const full = render(1000, {recent:true, task})
+  const expected = '（记忆参考——只可使用下列已发生的事实，严禁编造：\n\n' +
+    '已确认的关于用户的事实：\n- ' + full.longFact + '\n- 合成服务端口是 54321\n- 合成果实的颜色是青绿色' +
+    '\n\n最近几轮的对话：\n用户: 近期对照对话内容 → 你: 合理回应\n\n' + task + '）'
+  check('原整组放得下时保持全文完全一致', full.card === expected)
+  const disabledCount = render(100, {dailyMax:0})
+  check('日上限只阻断计数，仍输出新组装卡', disabledCount.card.includes('54321') &&
+    disabledCount.state?.count === 0 && disabledCount.state?.lastSkip?.reason === 'daily-cap')
+}
+
+// Association/recents/tasks must make the same allocation and hit accounting.
+{
+  const prefix = '（记忆参考——只可使用下列已发生的事实，严禁编造：\n\n'
+  const recentBody = '最近几轮的对话：\n用户: 热区测试合成近况 → 你: 答复近况内容'
+  const older = '合成端口值是 7890'
+  const newer = '合成批次名称叫 🌊蓝鲸甲'
+  const block = '已确认的关于用户的事实：\n- ' + newer + '\n- ' + older
+  const coldAt = Date.now() - 86400000
+  const runWithAssociation = async (hasFacts) => {
+    const p = freshDb()
+    try {
+      if (hasFacts) {
+        const add = p.prepare('INSERT INTO facts(f,space) VALUES (?,?)')
+        for (const f of [older, newer, '当前长事实' + '甲'.repeat(600)]) add.run(f,'packing-fixture')
+      }
+      p.prepare('INSERT INTO entries(u,a,t,space) VALUES (?,?,?,?)')
+        .run('热区测试合成近况', '答复近况内容', Date.UTC(2031, 0, 1), 'packing-fixture')
+      p.prepare('INSERT INTO entries(u,a,t,w,hot,tier,space) VALUES (?,?,?,?,0,1,?)')
+        .run('插件的注入点换成 context 之后，pre-step 那条路被砍掉了', '嗯，深度联想也一起没了', coldAt, 1, 'packing-fixture')
+      const rec = createRecall(depsOf(p, {includeWorkspace:false, space:()=> 'packing-fixture', budgetChars:()=>300,
+        associationEnabled:()=>true, scoreMode:()=> 'legacy', cardMinConfidence:()=>0,
+        cardDailyMax:()=>500, cardMinGapMs:()=>0, taskLine:()=> '手头合成任务准备核对文件'}))
+      const oldFetch = globalThis.fetch
+      try {
+        globalThis.fetch = async () => ({ok:false})
+        await rec.associate('packing-assoc', '插件重启之后注入点还有问题吗')
+      } finally { globalThis.fetch = oldFetch }
+      const agent = {session:{id:'packing-assoc'}}
+      const before = JSON.stringify(p.prepare('SELECT * FROM facts ORDER BY id').all())
+      const actual = rec.card(agent)
+      const repeated = rec.card(agent)
+      const cold = p.prepare('SELECT hits,w,tier FROM entries WHERE hot=0').get()
+      const count = JSON.parse(String(p.prepare("SELECT v FROM meta WHERE k='cardInject'").get()?.v ?? '{}')).count
+      return {actual,repeated,cold,count,immutable:JSON.stringify(p.prepare('SELECT * FROM facts ORDER BY id').all())===before}
+    } finally {p.close()}
+  }
+  const control = await runWithAssociation(false)
+  const packed = await runWithAssociation(true)
+  check('控制组关联、近期与任务实际进入卡片', control.actual.includes('和这次有关') &&
+    control.actual.includes(recentBody) && control.actual.includes('手头合成任务准备核对文件'))
+  check('余量装填保留关联、近期与任务，完整 Unicode 事实按原位置补入',
+    packed.actual === prefix + block + '\n\n' + control.actual.slice(prefix.length), packed.actual)
+  for (const x of [control, packed]) {
+    check('余量装填保持关联权重、命中及指纹计数',
+      x.cold.hits === 1 && x.cold.w === 2 && x.cold.tier === 0 && x.count === 1 &&
+      x.actual === x.repeated && x.actual.length <= 300 && x.immutable)
+  }
+}
+
 console.log(`\n通过 ${pass}，失败 ${fail}`)
 if (fail > 0) process.exit(1)

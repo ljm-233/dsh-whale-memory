@@ -604,3 +604,50 @@ test('memory cards never contain diary text, even for approved sessions', (t) =>
     assert.doesNotMatch(render('approved'), /DIARY_MARKER/)
   } finally { db.close() }
 })
+
+test('residual facts obey card audience, scope and fresh-turn expiration', (t) => {
+  const profileDir = fixture(t), memoryDir = join(profileDir, 'whale-memory')
+  mkdirSync(memoryDir)
+  const db = dbAt(memoryDir)
+  try {
+    const insert = db.prepare('INSERT INTO facts(f,space,valid_from,valid_until) VALUES(?,?,?,?)')
+    const keep = Number(insert.run('RESIDUAL_VALID_FACT_MARKER', 'default', 1, null).lastInsertRowid)
+    insert.run('RESIDUAL_OVERSIZED_FACT_' + '甲'.repeat(600), 'default', 1, null)
+    insert.run('RESIDUAL_EXPIRED_FACT_MARKER', 'default', 1, 2)
+    insert.run('RESIDUAL_OTHER_SPACE_MARKER', 'alternate', 1, null)
+    db.prepare('INSERT INTO diary(day,text,created_at) VALUES(?,?,?)').run('2026-01-01','RESIDUAL_DIARY_MARKER',1)
+    const config = { budgetChars: 220, memoryCardEnabled: true, memoryCardAudience: 'approved', privateContextSessionIds: ['approved'] }
+    const cfg = createConfigView({config, profileDir})
+    const contexts = []
+    installPromptLayer({
+      inject: (_, setup) => setup({ effect: run => run(), systemPrompt: {
+        section: () => {}, context: item => contexts.push(item),
+      } }),
+    }, {db, memoryDir, bumpStat: () => {}, cfg, readRules: () => ''})
+    const render = (id, turnId) => contexts.find(c => c.order === 940).text({agent: {session: {id, turnId}}})
+    const metadata = () => db.prepare("SELECT v FROM meta WHERE k='cardInject'").get()?.v
+    assert.equal(render('guest','turn-one'), '')
+    assert.equal(metadata(), undefined, 'unapproved request must not consume budget')
+    const first = render('approved', 'turn-one')
+    assert.match(first, /RESIDUAL_VALID_FACT_MARKER/)
+    assert.doesNotMatch(first, /RESIDUAL_(OVERSIZED|EXPIRED|OTHER_SPACE|DIARY)/)
+    assert.ok(first.length <= 220)
+    assert.equal(render('approved','turn-one'), first)
+    const counted = metadata()
+    config.privateContextSessionIds = []
+    assert.equal(render('approved','turn-one'), '')
+    assert.equal(metadata(), counted)
+    config.privateContextSessionIds = ['approved']
+    config.space = 'alternate'
+    assert.equal(render('approved','turn-two'), '', 'approved audience stays default-space only')
+    config.space = 'default'
+    db.prepare('UPDATE facts SET valid_until=2 WHERE id=?').run(keep)
+    assert.doesNotMatch(render('approved','turn-three'), /RESIDUAL_VALID_FACT_MARKER/)
+    assert.doesNotMatch(render('approved', undefined), /RESIDUAL_VALID_FACT_MARKER/)
+    config.memoryCardAudience = 'profile'
+    config.space = 'alternate'
+    const profile = render('guest','turn-four')
+    assert.match(profile, /RESIDUAL_OTHER_SPACE_MARKER/)
+    assert.doesNotMatch(profile, /RESIDUAL_(VALID|EXPIRED|DIARY)/)
+  } finally { db.close() }
+})
