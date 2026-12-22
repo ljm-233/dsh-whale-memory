@@ -14,7 +14,7 @@ function args(argv) {
     result.set(flag, value)
   }
   if (result.size !== 2) throw Error('invalid-args')
-  return { snapshot: resolve(result.get('--snapshot')), space: result.get('--space').trim() }
+  return { snapshot: resolve(result.get('--snapshot')), space: result.get('--space') }
 }
 function present(file) {
   try { lstatSync(file); return true }
