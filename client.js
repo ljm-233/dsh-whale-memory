@@ -1512,7 +1512,7 @@ window.__ModuleLoader__.load({
     const splitBodyMarker = text => {
       if (!text.includes('‹分条›')) return null
       const parts=text.trim().split(/(?:^|\r?\n)[ \t]*‹分条›[ \t]*(?=\r?\n|$)/gu).map(part=>part.trim())
-      return [2,3].includes(parts.length) && parts.every(splitBodyInline) ? parts : null
+      return parts.length >= 2 && parts.length <= 5 && parts.every(splitBodyInline) ? parts : null
     }
     const splitBodyNode = {
       kind: SPLIT_BODY_KIND, target: 'chat',
@@ -1544,7 +1544,7 @@ window.__ModuleLoader__.load({
           const parts = data.meta?.whaleQqReplyDelivery?.parts
           if (state.proposed || data.error != null || data.message?.isError !== false
               || data.meta?.whaleReplyPreview != null || data.meta?.whaleQqReplyDelivery?.v !== 1
-              || !Array.isArray(parts) || ![2,3].includes(parts.length)) return {...state,bad:true}
+              || !Array.isArray(parts) || parts.length < 2 || parts.length > 5) return {...state,bad:true}
           return {...state,proposed:parts}
         }
         if (type === 'assistant/message') {

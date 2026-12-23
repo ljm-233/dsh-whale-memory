@@ -42,10 +42,10 @@ index 7fcf569..b8f31be 100644
        return rewritten === null ? decision : { ...decision, messages: rewritten };
      } catch (error) {
 diff --git a/src/channels/qq/markdown-reply.mjs b/src/channels/qq/markdown-reply.mjs
-index 9924662..44fb2b4 100644
+index 9924662..2469f3e 100644
 --- a/src/channels/qq/markdown-reply.mjs
 +++ b/src/channels/qq/markdown-reply.mjs
-@@ -42,8 +42,17 @@ function sendPlainText(bot, target, content, msgSeq) {
+@@ -42,8 +42,18 @@ function sendPlainText(bot, target, content, msgSeq) {
   * 以 markdown（msg_type=2）发送回复；单条被平台拒绝时回退纯文本（msg_type=0）。
   * 返回每条消息的平台响应，供调用方提取 provider message ids。
   */
@@ -58,22 +58,23 @@ index 9924662..44fb2b4 100644
 +      throw new Error('invalid single-message QQ segment');
 +    return rendered;
 +  });
-+  if (exactParts !== undefined && (exactParts.length < 2 || exactParts.length > 3 ||
-+    !['group', 'c2c'].includes(target?.scope) || !target.msgId ||
-+    exactParts.length + passiveRepliesUsed > PASSIVE_REPLY_LIMIT[target.scope]))
++  // Up to five natural parts may exceed one scope's passive reply budget;
++  // the overflow path below sends the excess proactively.
++  if (exactParts !== undefined && (exactParts.length < 2 || exactParts.length > 5 ||
++    !['group', 'c2c'].includes(target?.scope) || !target.msgId))
 +    throw new Error('invalid QQ structured reply target');
    const results = [];
    const firstMsgSeq = nextMsgSeq();
    // Earlier replies to the same msg_id (for example a timeout notice) spend
 diff --git a/src/channels/qq/qq-bridge.mjs b/src/channels/qq/qq-bridge.mjs
-index df5c080..e0462d1 100644
+index df5c080..a3993b9 100644
 --- a/src/channels/qq/qq-bridge.mjs
 +++ b/src/channels/qq/qq-bridge.mjs
 @@ -80,6 +80,7 @@ import {
  } from '../shared/inbound-access.mjs';
  import { ApiError } from '@tencent-connect/qqbot-nodejs';
  import { sendMarkdownReply } from './markdown-reply.mjs';
-+import { chooseQqReplyMode, createQqReplyPlan, groupEnabled, isSameFinalReply, NATURAL_REPLY_GUIDANCE, selectNaturalReplyParts, stripNaturalReplyBoundaries } from './whale-reply-delivery.mjs';
++import { chooseQqReplyMode, countOk, createQqReplyPlan, groupEnabled, isSameFinalReply, NATURAL_REPLY_GUIDANCE, selectNaturalReplyParts, stripNaturalReplyBoundaries } from './whale-reply-delivery.mjs';
  import {
    isQqMenuCommand, parseQqMenuCommand, QqMenuStore,
    qqMenuPage, qqMenuView, sendQqMenu,
@@ -138,7 +139,7 @@ index df5c080..e0462d1 100644
 +        ? chooseQqReplyMode({text:pilotText, transportMention:genuineMention, naturalEnabled:stable || naturalEnabled})
 +        : null;
 +      // Form settings are checked again right before outbound selection.
-+      const scopedGuidance = stable && (pilotCount === 2 || pilotCount === 3)
++      const scopedGuidance = stable && countOk(pilotCount)
 +        ? NATURAL_REPLY_GUIDANCE + ' 当前消息明确要求 ' + pilotCount + ' 条，请按这个数量。'
 +        : pilotCount === 'auto' ? NATURAL_REPLY_GUIDANCE : undefined;
 +      let pilotPlan;
@@ -209,10 +210,18 @@ index d66da36..54f7366 100644
          error: structuredClone(runtimeStatus?.error ?? this.#errors.get(config.botId) ?? null),
        };
 diff --git a/src/channels/qq/qq-runtime.mjs b/src/channels/qq/qq-runtime.mjs
-index 514b6a3..04327ca 100644
+index 514b6a3..c5fb8e1 100644
 --- a/src/channels/qq/qq-runtime.mjs
 +++ b/src/channels/qq/qq-runtime.mjs
-@@ -38,6 +38,7 @@ export class QqRuntime {
+@@ -10,6 +10,7 @@ import { evaluateInboundAccess } from '../shared/inbound-access.mjs';
+ import { createQqBridgeStatus, QqHarnessBridge } from './qq-bridge.mjs';
+ import { isQqMessageAddressed, normalizeQqMentions } from './qq-mention.mjs';
+ import { sendMarkdownReply } from './markdown-reply.mjs';
++import { selectNaturalReplyParts, stripNaturalReplyBoundaries } from './whale-reply-delivery.mjs';
+ 
+ function timeoutError() {
+   const error = new Error('QQ WebSocket did not become ready in time');
+@@ -38,6 +39,7 @@ export class QqRuntime {
    #contextEnhancement;
    #groupHistory;
    #accessPolicy;
@@ -220,7 +229,7 @@ index 514b6a3..04327ca 100644
    #logger;
    #diagnostics;
    #replyTimeoutMs;
-@@ -59,6 +60,7 @@ export class QqRuntime {
+@@ -59,6 +61,7 @@ export class QqRuntime {
      contextEnhancement,
      groupHistory,
      accessPolicy,
@@ -228,7 +237,7 @@ index 514b6a3..04327ca 100644
      logger = console,
      replyTimeoutMs = 600_000,
      connectTimeoutMs = 20_000,
-@@ -75,6 +77,7 @@ export class QqRuntime {
+@@ -75,6 +78,7 @@ export class QqRuntime {
      this.#contextEnhancement = contextEnhancement;
      this.#groupHistory = groupHistory;
      this.#accessPolicy = accessPolicy;
@@ -236,7 +245,7 @@ index 514b6a3..04327ca 100644
      this.#logger = logger; this.#diagnostics = createConnectionDiagnostics({ channel: 'qq', logger });
      this.#replyTimeoutMs = replyTimeoutMs;
      this.#connectTimeoutMs = connectTimeoutMs;
-@@ -83,7 +86,10 @@ export class QqRuntime {
+@@ -83,7 +87,10 @@ export class QqRuntime {
    }
  
    get status() {
@@ -248,7 +257,46 @@ index 514b6a3..04327ca 100644
    }
  
    async sendConnectionTest(text) {
-@@ -196,6 +202,7 @@ export class QqRuntime {
+@@ -139,13 +146,34 @@ export class QqRuntime {
+       scope: target.kind === 'user' ? 'c2c' : 'group',
+       targetId: nativeId,
+     };
++    // Proactive delivery has no msgId, so it never uses the passive-only
++    // exactParts path. Shape already-accepted text into 2-5 sequential sends
++    // when the scope has natural reply shaping enabled; otherwise at least
++    // strip the boundary marker so it never reaches the chat literally.
++    const shapeEnabled = this.#replyShapeEnabled?.(replyTarget.scope) === true;
++    const parts = shapeEnabled ? selectNaturalReplyParts(text) : undefined;
++    const outbound = parts ?? [stripNaturalReplyBoundaries(text)];
+     if (format === 'markdown') {
+-      await sendMarkdownReply(this.#bot, replyTarget, text, {
+-        logger: this.#logger, signal, requireComplete: true,
+-      });
++      for (const part of outbound) {
++        signal?.throwIfAborted();
++        await sendMarkdownReply(this.#bot, replyTarget, part, {
++          logger: this.#logger, signal, requireComplete: true,
++        });
++      }
+       return { sent: true };
+     }
+-    return this.#bot.sendText(replyTarget, text);
++    let result;
++    for (const part of outbound) {
++      signal?.throwIfAborted();
++      result = await this.#bot.sendText(replyTarget, part);
++      // Never keep sending after an explicit failure; an unknown outcome must
++      // not be retried by the caller either.
++      if (result === false || result?.sent === false
++        || result?.deliveryOutcome === 'failed' || result?.deliveryOutcome === 'unknown') {
++        return result;
++      }
++    }
++    return outbound.length === 1 ? result : { sent: true, parts: outbound.length };
+   }
+ 
+   async start() {
+@@ -196,6 +224,7 @@ export class QqRuntime {
        contextEnhancement: this.#contextEnhancement,
        groupHistory: this.#groupHistory,
        accessPolicy: this.#accessPolicy,
@@ -258,14 +306,14 @@ index 514b6a3..04327ca 100644
        replyTimeoutMs: this.#replyTimeoutMs,
 diff --git a/src/channels/qq/whale-reply-delivery.mjs b/src/channels/qq/whale-reply-delivery.mjs
 new file mode 100644
-index 0000000..4bf1ec2
+index 0000000..50d953e
 --- /dev/null
 +++ b/src/channels/qq/whale-reply-delivery.mjs
 @@ -0,0 +1,133 @@
 +// The caller owns the existing QQ outbound path and the trusted route binding.
 +// This reducer has no transport, no recipient lookup and no Web preview input.
 +const TOOL = 'whale_qq_reply_parts'
-+const countOk = n => n === 2 || n === 3
++export const countOk = n => Number.isInteger(n) && n >= 2 && n <= 5
 +const validPart = p => typeof p === 'string' && p === p.trim() &&
 +  p.length > 0 && p.length <= 420 && !/[\u0000-\u0009\u000b-\u001f\u007f]/u.test(p)
 +// Only the final visible text is authorized for delivery. Prefer the exact
@@ -339,8 +387,8 @@ index 0000000..4bf1ec2
 +export function pilotReplyCount(text) {
 +  if (typeof text !== 'string' || /预览|不(?:要|许)?(?:发|发送)|别发|勿发|preview|do not send/iu.test(text))
 +    return null
-+  const n = /^分成([23二两三])条消息[：:]\s*\S/u.exec(text.trim())?.[1]
-+  return n === '3' || n === '三' ? 3 : n ? 2 : null
++  const n = /^分成([2-5二两三四五])条消息[：:]\s*\S/u.exec(text.trim())?.[1]
++  return n ? { 2: 2, 二: 2, 两: 2, 3: 3, 三: 3, 4: 4, 四: 4, 5: 5, 五: 5 }[n] : null
 +}
 +export function groupEnabled(id, env) {
 +  return typeof id === 'string' && id.length > 0 &&
@@ -358,7 +406,7 @@ index 0000000..4bf1ec2
 +  return naturalEnabled ? 'auto' : null
 +}
 +
-+export const NATURAL_REPLY_GUIDANCE = '回复群聊时，你可以自己决定发一条还是两三条。像先回应、再另问一句，或自然换一拍，可以在短正文之间单独一行写‹分条›；一条说清就直接回。不要调用工具来分条，不要拆列表、代码或引用。'
++export const NATURAL_REPLY_GUIDANCE = '回复群聊时，你可以自己决定发一条还是两到五条。像先回应、再另问一句，或自然换一拍，可以在短正文之间单独一行写‹分条›；一条说清就直接回。不要调用工具来分条，不要拆列表、代码或引用。'
 +const NATURAL_BOUNDARY = /(?:^|\r?\n)[ \t]*‹分条›[ \t]*(?=\r?\n|$)/gu
 +export function stripNaturalReplyBoundaries(answer) {
 +  if (typeof answer !== 'string' || !answer.includes('‹分条›')) return answer;
@@ -490,7 +538,7 @@ diff --git a/test/channels/qq/bridge.test.mjs b/test/channels/qq/bridge.test.mjs
 index 7d27379..25da4f9 100644
 --- a/test/channels/qq/bridge.test.mjs
 +++ b/test/channels/qq/bridge.test.mjs
-@@ -3345,3 +3345,165 @@ test('QQ group batch commands are rejected without reaching Harness', async () =
+@@ -3345,3 +3345,174 @@ test('QQ group batch commands are rejected without reaching Harness', async () =
    assert.equal(asks, 0);
    assert.match(sent.at(-1), /仅支持私聊/);
  });
@@ -506,6 +554,7 @@ index 7d27379..25da4f9 100644
 +      {current:'你怎么看，小鱼？',old:'只发一条，不要分段',parts:['自然第一条','自然第二条'],want:2},
 +      {current:'只发一条，小鱼',old:'分成三条消息：旧文本',parts:['正常单条测试','另一段'],want:1},
 +      {current:'分成两条消息：新要求',old:'分成三条消息：旧文本',parts:['按新要求第一条','按新要求第二条'],want:2},
++      {current:'分成五条消息：新要求',old:'分成三条消息：旧文本',parts:['按新要求一','按新要求二','按新要求三','按新要求四','按新要求五'],want:5},
 +      {current:'这张图你怎么看，小鱼？',old:'旧图',media:true,parts:['第一段','第二段'],want:1},
 +    ]) {
 +      const fixture=stateFixture([['group:group-quote','session-quote']]);
@@ -534,7 +583,7 @@ index 7d27379..25da4f9 100644
 +          {content_type:'image/png',filename:'fixture.png'}]}:{})}]}));
 +      assert.equal(sent.length,item.want);
 +      assert.ok(sent.every(m=>m.target.msgId==='new-quote'&&m.target.targetId==='group-quote'));
-+      if(item.want===2) assert.deepEqual(sent.map(m=>m.markdown.content),item.parts);
++      if(item.want===2||item.want===5) assert.deepEqual(sent.map(m=>m.markdown.content),item.parts);
 +    }
 +  } finally { names.forEach((name,i)=>{ if(prior[i]===undefined) delete process.env[name]; else process.env[name]=prior[i]; }); }
 +});
@@ -553,7 +602,9 @@ index 7d27379..25da4f9 100644
 +      {text:'小鱼，晚安',answer:'晚安呀',want:1,guided:true},
 +      {text:'小鱼，只发一条',answer:'听见了\n‹分条›\n下一句',want:1,guided:false},
 +      {text:'小鱼，你怎么看？',answer:'第一条\n‹分条›\n第二条',want:1,guided:true,competing:true},
-+      {text:'小鱼，你怎么看？',answer:'第一条\n‹分条›\n第二条\n‹分条›\n第三条\n‹分条›\n第四条',want:1,guided:true},
++      {text:'小鱼，你怎么看？',answer:'第一条\n‹分条›\n第二条\n‹分条›\n第三条\n‹分条›\n第四条',want:4,guided:true},
++      {text:'小鱼，你怎么看？',answer:'第一条\n‹分条›\n第二条\n‹分条›\n第三条\n‹分条›\n第四条\n‹分条›\n第五条',want:5,guided:true},
++      {text:'小鱼，你怎么看？',answer:'第一条\n‹分条›\n第二条\n‹分条›\n第三条\n‹分条›\n第四条\n‹分条›\n第五条\n‹分条›\n第六条',want:1,guided:true},
 +      {text:'小鱼，这个链接怎么看？',answer:'看 [project-genesis](https://github.com/ljm-233/project-genesis)\n‹分条›\n第二条',want:2,guided:true,
 +        exact:['看 [project-genesis](https://github.com/ljm-233/project-genesis)','第二条']},
 +      {text:'小鱼，这个地址怎么看？',answer:'看 https://example.com/a_b_c\n‹分条›\n第二条',want:2,guided:true,
@@ -592,6 +643,8 @@ index 7d27379..25da4f9 100644
 +    for (const x of [
 +      {scope:'group',on:true,want:2},
 +      {scope:'c2c',on:true,want:2},
++      {scope:'group',on:true,want:5,answer:'一\n‹分条›\n二\n‹分条›\n三\n‹分条›\n四\n‹分条›\n五'},
++      {scope:'c2c',on:true,want:5,answer:'一\n‹分条›\n二\n‹分条›\n三\n‹分条›\n四\n‹分条›\n五',overflow:true},
 +      {scope:'group',on:false,want:1,legacyMarker:true},
 +      {scope:'c2c',on:false,want:1},
 +      {scope:'c2c',on:true,want:1,turnOff:true},
@@ -606,14 +659,18 @@ index 7d27379..25da4f9 100644
 +        harness:{sessionExists:async()=>true,ask:async(_id,_prompt,opts)=>{
 +          assert.equal(Boolean(opts.naturalReplyGuidance),x.on);
 +          if(x.turnOff) settings[x.scope]=false;
-+          return x.legacyMarker?'第一句话‹分›第二句':'第一句话\n‹分条›\n第二句';
++          return x.answer ?? (x.legacyMarker?'第一句话‹分›第二句':'第一句话\n‹分条›\n第二句');
 +        }},
 +      });
 +      await bridge.accept(message({kind:x.scope,rawEventType:group?'GROUP_AT_MESSAGE_CREATE':'C2C_MESSAGE_CREATE',
 +        ...(group?{groupOpenid:peer}:{}),messageId:'current-stable',content:'你怎么看，小鱼？',
 +        replyTarget:{scope:x.scope,targetId:peer,msgId:'current-stable'}}));
 +      assert.equal(sent.length,x.want);
-+      assert.ok(sent.every(m=>m.target.msgId==='current-stable'&&m.target.targetId===peer));
++      assert.ok(sent.every(m=>m.target.targetId===peer));
++      if(x.overflow) {
++        assert.equal(sent.filter(m=>m.target.msgId==='current-stable').length,3);
++        assert.equal(sent.filter(m=>!('msgId' in m.target)).length,2);
++      } else assert.ok(sent.every(m=>m.target.msgId==='current-stable'));
 +      assert.ok(sent.every(m=>!m.markdown.content.includes('‹分')));
 +    }
 +  } finally {
@@ -655,4 +712,343 @@ index 7d27379..25da4f9 100644
 +    assert.deepEqual(sent.map(m=>m.markdown.content),['图看到了','第二段']);
 +    assert.ok(sent.every(m=>m.target.msgId==='current-image'&&!m.markdown.content.includes('‹分条›')));
 +  } finally { names.forEach((n,i)=>{if(prev[i]===undefined)delete process.env[n];else process.env[n]=prev[i]}); }
++});
+diff --git a/test/channels/qq/proactive-split.test.mjs b/test/channels/qq/proactive-split.test.mjs
+new file mode 100644
+index 0000000..f21bab3
+--- /dev/null
++++ b/test/channels/qq/proactive-split.test.mjs
+@@ -0,0 +1,333 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++
++import { QqRuntime } from '../../../src/channels/qq/qq-runtime.mjs';
++import { sendMarkdownReply } from '../../../src/channels/qq/markdown-reply.mjs';
++import {
++  chooseQqReplyMode,
++  countOk,
++  pilotReplyCount,
++  selectNaturalReplyParts,
++} from '../../../src/channels/qq/whale-reply-delivery.mjs';
++import { createDeliveryAdapter } from '../../../plugin-src/host/delivery-adapter.mjs';
++import { DeliveryService } from '../../../plugin-src/host/delivery-service.mjs';
++import { createSessionSyncCoordinator } from '../../../plugin-src/host/session-sync-coordinator.mjs';
++
++function makeBot() {
++  const handlers = new Map();
++  const sent = [];
++  return {
++    sent,
++    on(type, handler) {
++      const list = handlers.get(type) ?? [];
++      list.push(handler);
++      handlers.set(type, list);
++    },
++    use() {},
++    async start() {
++      for (const handler of handlers.get('ready') ?? []) handler({ user: { id: 'bot-self' } });
++    },
++    async stop() {},
++    async sendText(target, text) {
++      sent.push({ kind: 'text', target, text });
++      return { id: `text-${sent.length}` };
++    },
++    async send(payload) {
++      sent.push({ kind: 'markdown', payload });
++      return { id: `markdown-${sent.length}` };
++    },
++  };
++}
++
++async function startRuntime({ bot, replyShapeEnabled = () => true } = {}) {
++  const runtime = new QqRuntime({
++    config: { appId: 'app-id', botId: 'qq-test', ownerUserOpenid: '*' },
++    appSecret: 'secret',
++    harness: { ensureRunning: async () => {} },
++    state: {},
++    replyShapeEnabled,
++    createBot: () => bot,
++    typingMiddleware: () => (_ctx, next) => next(),
++    logger: { warn() {}, error() {}, info() {}, debug() {} },
++    connectTimeoutMs: 2000,
++  });
++  await runtime.start();
++  return runtime;
++}
++
++function makeWorkspaces() {
++  return {
++    listSessionSyncTargets: () => [{
++      botId: 'qq-test',
++      targetId: 'target-1',
++      conversationKey: 'group:group-1',
++    }],
++    listDsBotBindings: () => [],
++    deliveryTargetFor: () => ({
++      targetId: 'target-1',
++      name: '测试群',
++      kind: 'group',
++      route: { groupOpenId: 'group-1' },
++    }),
++    listBotIds: () => ['qq-test'],
++    has: () => true,
++  };
++}
++
++async function makeSessionSyncStack() {
++  const bot = makeBot();
++  const runtime = await startRuntime({ bot });
++  const state = { snapshot: () => ({ sessions: { 'group:group-1': 'session-1' } }) };
++  const adapter = createDeliveryAdapter({
++    channel: 'qq',
++    workspaces: makeWorkspaces(),
++    coreController: {
++      sendProactiveText: (botId, target, text, options) => runtime.sendProactiveText(target, text, options),
++    },
++    stateFor: async () => state,
++  });
++  const service = new DeliveryService({ logger: { warn() {}, info() {} } });
++  const unregister = service.registerAdapter(adapter);
++  return { bot, runtime, service, unregister };
++}
++
++test('proactive group text splits up to 5 parts sequentially with no msgId', async () => {
++  const bot = makeBot();
++  const scopes = [];
++  const runtime = await startRuntime({
++    bot,
++    replyShapeEnabled: (scope) => { scopes.push(scope); return scope === 'group'; },
++  });
++  scopes.length = 0;
++  try {
++    await runtime.sendProactiveText(
++      { kind: 'group', route: { groupOpenId: 'group-1' } },
++      '先回一句\n‹分条›\n再问一句',
++    );
++    assert.deepEqual(scopes, ['group']);
++    assert.deepEqual(bot.sent.map((entry) => entry.text), ['先回一句', '再问一句']);
++    assert.ok(bot.sent.every((entry) => entry.kind === 'text'));
++    assert.ok(bot.sent.every((entry) => entry.target.targetId === 'group-1'));
++    assert.ok(bot.sent.every((entry) => entry.target.scope === 'group'));
++    assert.ok(bot.sent.every((entry) => !('msgId' in entry.target)));
++
++    const before = bot.sent.length;
++    await runtime.sendProactiveText(
++      { kind: 'group', route: { groupOpenId: 'group-1' } },
++      '一\n‹分条›\n二\n‹分条›\n三',
++    );
++    assert.deepEqual(bot.sent.slice(before).map((entry) => entry.text), ['一', '二', '三']);
++
++    const beforeFive = bot.sent.length;
++    await runtime.sendProactiveText(
++      { kind: 'group', route: { groupOpenId: 'group-1' } },
++      '一\n‹分条›\n二\n‹分条›\n三\n‹分条›\n四\n‹分条›\n五',
++    );
++    assert.deepEqual(bot.sent.slice(beforeFive).map((entry) => entry.text), ['一', '二', '三', '四', '五']);
++
++    const beforeSingle = bot.sent.length;
++    await runtime.sendProactiveText(
++      { kind: 'group', route: { groupOpenId: 'group-1' } },
++      '只有一条，不分',
++    );
++    assert.deepEqual(bot.sent.slice(beforeSingle).map((entry) => entry.text), ['只有一条，不分']);
++  } finally {
++    await runtime.stop();
++  }
++});
++
++test('proactive disabled or non-compliant text strips the boundary marker', async () => {
++  const marker = '‹分条›';
++  for (const scenario of [
++    { enabled: false, text: `第一条\n${marker}\n第二条`, want: '第一条\n第二条' },
++    { enabled: true, text: `一\n${marker}\n二\n${marker}\n三\n${marker}\n四\n${marker}\n五\n${marker}\n六`, want: '一\n二\n三\n四\n五\n六' },
++    { enabled: true, text: `开头\n${marker}\n\`\`\`md\ntext\n\`\`\``, want: '开头\n```md\ntext\n```' },
++  ]) {
++    const bot = makeBot();
++    const runtime = await startRuntime({ bot, replyShapeEnabled: () => scenario.enabled });
++    try {
++      await runtime.sendProactiveText(
++        { kind: 'group', route: { groupOpenId: 'group-1' } },
++        scenario.text,
++      );
++      assert.equal(bot.sent.length, 1);
++      assert.equal(bot.sent[0].text, scenario.want);
++      assert.ok(!bot.sent[0].text.includes(marker));
++    } finally {
++      await runtime.stop();
++    }
++  }
++});
++
++test('proactive private markdown splits five parts through c2c switch in order', async () => {
++  const bot = makeBot();
++  const scopes = [];
++  const runtime = await startRuntime({
++    bot,
++    replyShapeEnabled: (scope) => { scopes.push(scope); return scope === 'c2c'; },
++  });
++  scopes.length = 0;
++  try {
++    const result = await runtime.sendProactiveText(
++      { kind: 'user', route: { userOpenId: 'user-1' } },
++      '甲\n‹分条›\n乙\n‹分条›\n丙\n‹分条›\n丁\n‹分条›\n戊',
++      { format: 'markdown' },
++    );
++    assert.deepEqual(result, { sent: true });
++    assert.deepEqual(scopes, ['c2c']);
++    assert.deepEqual(bot.sent.map((entry) => entry.payload.markdown.content), ['甲', '乙', '丙', '丁', '戊']);
++    assert.ok(bot.sent.every((entry) => entry.payload.msgType === 2));
++    assert.ok(bot.sent.every((entry) => entry.payload.target.scope === 'c2c'));
++    assert.ok(bot.sent.every((entry) => entry.payload.target.targetId === 'user-1'));
++    assert.ok(bot.sent.every((entry) => !('msgId' in entry.payload.target)));
++  } finally {
++    await runtime.stop();
++  }
++});
++
++test('session-sync proactive delivery splits through adapter and delivery service', async () => {
++  const { bot, runtime, service, unregister } = await makeSessionSyncStack();
++  try {
++    await service.sendSessionSyncText(
++      'qq-test', 'target-1', 'session-1',
++      '同步第一段\n‹分条›\n同步第二段',
++      { format: 'markdown' },
++    );
++    assert.deepEqual(bot.sent.map((entry) => entry.payload.markdown.content), ['同步第一段', '同步第二段']);
++    assert.ok(bot.sent.every((entry) => entry.payload.target.targetId === 'group-1'));
++  } finally {
++    unregister?.();
++    await runtime.stop();
++  }
++});
++
++test('schedule and subagent-settled session-sync turns still reach the split sender', async () => {
++  const { bot, runtime, service, unregister } = await makeSessionSyncStack();
++  try {
++    const coordinator = createSessionSyncCoordinator({
++      logger: { warn() {}, info() {} },
++      loadSettings: async () => ({ mirrorUserInput: false, deliverModelAnswers: true }),
++      deliveryService: {
++        deliverSessionText: async () => ({ sent: false, reason: 'unbound' }),
++        describeConversation: async () => null,
++        listTargets: async () => ({ targets: [] }),
++        listSessionSyncTargets: async () => [{ channel: 'qq', botId: 'qq-test', targetId: 'target-1' }],
++        sendSessionSyncText: (botId, targetId, sessionId, text, options) =>
++          service.sendSessionSyncText(botId, targetId, sessionId, text, options),
++      },
++    });
++    const turns = [
++      ['schedule', { kind: 'schedule' }, '日程提醒一\n‹分条›\n日程提醒二', 21],
++      ['subagent-settled', { kind: 'user', form: 'notice' }, '子任务完成一\n‹分条›\n子任务完成二', 22],
++    ];
++    for (const [label, source, text, turn] of turns) {
++      const before = bot.sent.length;
++      coordinator.enqueue('session-1', { type: 'turn/start', data: { turn } });
++      coordinator.enqueue('session-1', {
++        type: 'user/message',
++        surfaceOp: 'append',
++        data: { source, content: [{ type: 'text', text: 'service notice' }] },
++      });
++      coordinator.enqueue('session-1', {
++        type: 'assistant/message',
++        data: { turn, step: 0, message: { content: [{ type: 'text', text }] } },
++      });
++      coordinator.enqueue('session-1', {
++        type: 'turn/end',
++        data: { turn, reason: { kind: 'completed' } },
++      });
++      await coordinator.whenIdle();
++      const delivered = bot.sent.slice(before).map((entry) => entry.payload.markdown.content);
++      assert.deepEqual(delivered, text.split('\n‹分条›\n'), label);
++    }
++    coordinator.close();
++  } finally {
++    unregister?.();
++    await runtime.stop();
++  }
++});
++
++test('natural reply parts accept five splits and still reject six', () => {
++  assert.deepEqual(
++    selectNaturalReplyParts('一\n‹分条›\n二\n‹分条›\n三\n‹分条›\n四\n‹分条›\n五'),
++    ['一', '二', '三', '四', '五'],
++  );
++  assert.equal(
++    selectNaturalReplyParts('一\n‹分条›\n二\n‹分条›\n三\n‹分条›\n四\n‹分条›\n五\n‹分条›\n六'),
++    undefined,
++  );
++  assert.deepEqual(
++    selectNaturalReplyParts('看 [文档](https://example.test/a)\n‹分条›\n再说 https://example.test/b'),
++    ['看 [文档](https://example.test/a)', '再说 https://example.test/b'],
++  );
++  assert.equal(selectNaturalReplyParts(`开头\n‹分条›\n\`\`\`md\ntext\n\`\`\``), undefined);
++});
++
++test('explicit reply counts parse from two to five and single stays single', () => {
++  for (const n of [2, 3, 4, 5]) assert.equal(countOk(n), true);
++  for (const n of [1, 6, 2.5, '3', null, undefined]) assert.equal(countOk(n), false);
++  for (const [text, want] of [
++    ['分成两条消息：你好', 2],
++    ['分成二条消息：你好', 2],
++    ['分成三条消息：你好', 3],
++    ['分成四条消息：你好', 4],
++    ['分成五条消息：你好', 5],
++    ['分成六条消息：你好', null],
++    ['只发一条', null],
++  ]) {
++    assert.equal(pilotReplyCount(text), want, text);
++  }
++  assert.equal(
++    chooseQqReplyMode({ text: '分成五条消息：你好', transportMention: true, naturalEnabled: false }),
++    5,
++  );
++  assert.equal(
++    chooseQqReplyMode({ text: '只发一条，小鱼', transportMention: true, naturalEnabled: true }),
++    null,
++  );
++});
++
++test('passive structured replies allow five parts and overflow c2c excess proactively', async () => {
++  const parts = ['一', '二', '三', '四', '五'];
++  const recorder = () => {
++    const calls = [];
++    return {
++      calls,
++      bot: {
++        send: async (payload) => {
++          calls.push(payload);
++          return { id: `passive-${calls.length}` };
++        },
++      },
++    };
++  };
++
++  const group = recorder();
++  await sendMarkdownReply(
++    group.bot,
++    { scope: 'group', targetId: 'group-1', msgId: 'msg-group' },
++    parts.join('\n‹分条›\n'),
++    { exactParts: parts, requireComplete: true },
++  );
++  assert.deepEqual(group.calls.map((call) => call.markdown.content), parts);
++  assert.ok(group.calls.every((call) => call.target.msgId === 'msg-group'));
++
++  const c2c = recorder();
++  await sendMarkdownReply(
++    c2c.bot,
++    { scope: 'c2c', targetId: 'user-1', msgId: 'msg-c2c' },
++    parts.join('\n‹分条›\n'),
++    { exactParts: parts, requireComplete: true },
++  );
++  assert.deepEqual(c2c.calls.map((call) => call.markdown.content), parts);
++  assert.ok(c2c.calls.slice(0, 3).every((call) => call.target.msgId === 'msg-c2c'));
++  assert.ok(c2c.calls.slice(3).every((call) => call.target.msgId === undefined));
++});
++
++test('inbound images stay eligible for natural splitting', () => {
++  const source = readFileSync(new URL('../../../src/channels/qq/qq-bridge.mjs', import.meta.url), 'utf8');
++  const line = source.split('\n').find((entry) => entry.includes('const eligible = message.kind === scope'));
++  assert.ok(line, 'eligible line not found');
++  assert.ok(!line.includes('!hasImages'), 'inbound images must not disable natural replies');
 +});

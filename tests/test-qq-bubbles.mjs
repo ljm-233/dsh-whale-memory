@@ -35,6 +35,8 @@ function project(text) {
 assert.deepEqual(Array.from(project('甲\n‹分条›\n乙').data.parts),['甲','乙'])
 assert.equal(project('只是普通回复。'),null)
 assert.equal(project('甲\n‹分条›\n[链接](https://example.test)'),null)
+assert.deepEqual(Array.from(project('一\n‹分条›\n二\n‹分条›\n三\n‹分条›\n四\n‹分条›\n五').data.parts),['一','二','三','四','五'])
+assert.equal(project('一\n‹分条›\n二\n‹分条›\n三\n‹分条›\n四\n‹分条›\n五\n‹分条›\n六'),null)
 const marked = '查 `USER.md`\n‹分条›\n跑 `npm run hi_jm`\n‹分条›\n完成'
 const shape = project(marked).data
 assert.deepEqual(Array.from(shape.parts),['查 `USER.md`','跑 `npm run hi_jm`','完成'])
