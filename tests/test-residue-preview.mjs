@@ -221,3 +221,40 @@ test('preview preserves exact scope and distinct user texts despite snapshot col
     }
   }
 })
+
+test('preview does not normalize nonblank space arguments', t => {
+  const {dir, p} = fixture(t)
+  const spaces = ['default', ' default', 'default ', '\tdefault\t', 'DEFAULT', ' default ']
+  const db = new DatabaseSync(p)
+  try {
+    db.exec('CREATE TABLE entries(u TEXT COLLATE RTRIM,a TEXT,space TEXT COLLATE NOCASE);')
+    const insert = db.prepare('INSERT INTO entries VALUES (?,?,?)')
+    for (const [i, space] of spaces.entries()) {
+      for (const prefix of GENERATED_INPUT_PREFIXES) {
+        for (let j=0;j<=i;j++) insert.run(prefix+'SPACE_FIXTURE_'+j, j%2 ? '\t' : 'REPLY_FIXTURE', space)
+      }
+      insert.run('NONCANDIDATE_FIXTURE','',space)
+    }
+  } finally { db.close() }
+  const before = readFileSync(p)
+  for (const [i,space] of spaces.entries()) {
+    const r = invoke(p,space)
+    assert.equal(r.status,0,r.stderr)
+    const result = JSON.parse(r.stdout)
+    const expected = (i+1)*GENERATED_INPUT_PREFIXES.length
+    assert.equal(result.scopedEntries,expected+1,JSON.stringify(space))
+    assert.equal(result.matchedRows,expected)
+    assert.equal(result.distinctUserTexts,expected)
+    const answered = Math.ceil((i+1)/2)
+    assert.equal(result.withAssistant,answered*GENERATED_INPUT_PREFIXES.length)
+    assert.deepEqual(result.prefixes,GENERATED_INPUT_PREFIXES.map(prefix=>({prefix,matches:i+1,distinctUserTexts:i+1,withAssistant:answered,withoutAssistant:i+1-answered})))
+    assert.equal(result.classification,'prefix-candidates-not-deletion-approval')
+    assert.deepEqual(result.provenance,{authority:'unavailable',unknownRows:expected,verifiedGeneratedRows:null})
+    assert.doesNotMatch(r.stdout,/SPACE_FIXTURE|REPLY_FIXTURE|NONCANDIDATE_FIXTURE|snapshot\.db/)
+    assert.deepEqual(readFileSync(p),before)
+    assert.deepEqual(readdirSync(dir),['snapshot.db'])
+  }
+  for (const invalid of ['', ' ', '\t\n', '--foo']) assertRefuses(invoke(p,invalid), /用法：/)
+  assert.deepEqual(readFileSync(p),before)
+  assert.deepEqual(readdirSync(dir),['snapshot.db'])
+})
