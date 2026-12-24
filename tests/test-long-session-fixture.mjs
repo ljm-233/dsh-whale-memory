@@ -20,6 +20,17 @@ for (const gitRoot of gitRoots) {
   assert.equal(hasProjectToolEvidence(withoutRoot.map(text => ({type:'text',text})), required, gitRoot), false)
   assert.equal(hasProjectToolEvidence([...withoutRoot.map(text => ({type:'text',text})), {type:'image',source:{data:gitRoot}}], required, gitRoot), false)
   assert.equal(hasProjectToolEvidence({text}, required, gitRoot), false)
+  assert.equal(hasProjectToolEvidence(lines.join('\r\n') + '\r\n', required, gitRoot), true)
+  for (const [from, to] of [
+    [gitRoot, gitRoot + 'evil'],
+    [gitRoot, gitRoot + '/child'],
+    [gitRoot, 'root not found: ' + gitRoot],
+    ['tracked.txt', 'untracked.txt'],
+  ]) {
+    const wrong = lines.map(line => line === from ? to : line)
+    assert.equal(hasProjectToolEvidence(wrong.join('\n'), required, gitRoot), false)
+    assert.equal(hasProjectToolEvidence(wrong.map(text => ({type:'text',text})), required, gitRoot), false)
+  }
 }
 console.log('PASS project tool result wire evidence: root required in string and text blocks')
 
