@@ -91,7 +91,7 @@ window.__ModuleLoader__.load({
         slug: 'content',
         title: '记忆内容',
         hint: '库里到底存了什么。',
-        long: '热区/冷区原文（可改、可撤回）、成段的场景、画像、实体关系图、按空间分开看。只读为主，写入口各自带一次确认。',
+        long: '热区/冷区原文（可改、可撤回）、成段的场景、画像、线索词共现图、按空间分开看。只读为主，写入口各自带一次确认。',
       },
       {
         id: 'people',
@@ -2273,7 +2273,7 @@ window.__ModuleLoader__.load({
                     ref: svgRef,
                     viewBox: `0 0 ${GL_W} ${GL_H}`,
                     role: 'img',
-                    'aria-label': `实体关系图：${scene.stats.nodes} 个实体，画了 ${scene.stats.edgesDrawn} 条边`,
+                    'aria-label': `线索词共现图：${scene.stats.nodes} 个实体，画了 ${scene.stats.edgesDrawn} 条共现边`,
                     onPointerDown: panDown,
                     onPointerMove: panMove,
                     onPointerUp: panUp,
@@ -2365,7 +2365,7 @@ window.__ModuleLoader__.load({
                   title: '换一种排法（影响取哪几个实体）',
                   onClick: () => setGraphSort(graphSort === 'count' ? 'degree' : 'count'),
                   style: { border: '1px solid currentColor', borderRadius: '6px', padding: '2px 8px', fontSize: '11px', background: 'transparent', color: 'inherit', cursor: 'pointer', opacity: 0.85 },
-                }, graphSort === 'count' ? '按出现次数排' : '按联系数排'),
+                }, graphSort === 'count' ? '按出现次数排' : '按共现边数排'),
                 h('div', { style: { display: 'flex', gap: '4px' } }, viewTab('graph', '图'), viewTab('list', '列表')),
                 graphMode !== 'graph' ? null
                   : h('label', { style: { fontSize: '11px', opacity: 0.65, display: 'flex', alignItems: 'center', gap: '4px' } },
@@ -2379,6 +2379,8 @@ window.__ModuleLoader__.load({
                       key: n, value: n, style: { color: 'CanvasText', background: 'Canvas' },
                     }, `${n} 条`)))),
               ),
+              h('p', { style: { fontSize: '11px', opacity: 0.65, margin: 0, lineHeight: 1.5 } },
+                '这里只展示线索词在同一条记忆中的共现次数；线条基础粗细按共现次数分档，并不代表真实关系或身份，也不参与模型召回排序。'),
               // 图/列表上方那行统计：实体、边、这次实际画了几条，一眼对得上画面。
               nodes.length === 0
                 ? null
