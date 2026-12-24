@@ -10,6 +10,7 @@ import { openMemory } from '../lib/core/schema.mjs'
 import { createBackup } from '../lib/core/backup.mjs'
 import { makeLongSessionFixture } from './make-long-session-fixture.mjs'
 import { scoreRuns } from './score-long-session.mjs'
+import { hasProjectToolEvidence } from './project-tool-evidence.mjs'
 
 const dsh = process.env.WHALE_DSH_BIN
 assert.ok(dsh, 'Set WHALE_DSH_BIN to @deepseek-ai/dsh/lib/bin.js')
@@ -190,7 +191,7 @@ try {
       const returned = Array.isArray(last?.content) ? last.content.filter(block=>block.type==='tool_result'&&block.tool_use_id===id) : []
       assert.equal(returned.length, 1, name+' one matching continuation result')
       assert.notEqual(returned[0].is_error, true, name)
-      for (const text of [...required, 'tracked.txt', 'UNTRACKED_OK']) assert.ok(JSON.stringify(returned[0].content).includes(text),name)
+      assert.ok(hasProjectToolEvidence(returned[0].content, required, join(cwd,'body','native3')), name+' matching continuation must receive all project evidence including nested Git root')
       console.log('OK '+name+': unique mock tool ID round-trip')
     } else assert.ok(!events.some((e)=>e.type==='tool_call'),name)
     const requests=requestLog.slice(requestStart).filter(hasBash)
