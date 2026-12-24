@@ -75,7 +75,7 @@ export function previewVolumes(input, { month, style, keepArchivePointer = false
       // An explicit peer section with no date starts material kept in the main file.
       // A peer list item is indistinguishable from part of the preceding item;
       // do not offer a partial plan for that ambiguous format.
-      if (previousDate && style === 'bullet' && /^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/.test(line)) return invalid('undated-peer-item')
+      if (previousDate && style === 'bullet' && /^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)/.test(line)) return invalid('undated-peer-item')
       if (previousDate && (style === 'heading' ? /^#{1,2}(?:[ \t]|$)/ : /^#{1,6}(?:[ \t]|$)/).test(line)) {
         if (entries.length >= MAX_ENTRIES) return invalid('too-many-entries')
         entries.push({ start: lineStart, date: null })
