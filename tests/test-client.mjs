@@ -557,3 +557,38 @@ const testContext = plugin.__test.effectiveContextOf({
 assert.deepEqual(testContext.map((x) => x.value), ['关闭', '1 / 3 已找到', '轻提示'])
 assert.match(testContext[0].hint, /环境变量覆盖/)
 assert.match(testContext[1].hint, /VOICE/)
+
+// ---- 空设置状态和设置服务替换 ----
+// SSR 核验下一次渲染能读取新 service，并保持同一 service 的 controller 稳定。
+{
+  let panel = null
+  const localSlots = { inject: (_n, cb) => cb(), register: (_spec, comp) => { panel = comp; return () => {} } }
+  const unavailable = { ...form, getSnapshot: () => ({ status: 'unavailable', writable: false }) }
+  const mockService = (snapshot, ready = false) => {
+    const face = { getSnapshot: () => snapshot, subscribe: () => () => {} }
+    return {
+      calls: 0,
+      get(ns) { this.calls++; return ready ? (ns === 'dsh-whale-memory' ? form : proactiveForm) : unavailable },
+      describe: () => face,
+    }
+  }
+  const empty = mockService({ status: 'ready', view: { namespaces: [] }, error: null })
+  let current = empty
+  plugin.apply({ get: name => name === 'slots' ? localSlots : name === 'configForms' ? current : undefined })
+  const render = () => renderToStaticMarkup(React.createElement(panel))
+  assert.ok(render().includes('未找到预期的设置表单'))
+  assert.ok(render().includes('dsh-whale-memory=missing/unavailable'))
+  assert.equal(empty.calls, 2, '同一服务不重复获取 controller')
+  current = mockService({ status: 'ready', view: { namespaces: [] }, error: 'SYNTHETIC_PRIVATE_ERROR' })
+  const failed = render()
+  assert.ok(failed.includes('设置服务读取或刷新失败'))
+  assert.ok(!failed.includes('SYNTHETIC_PRIVATE_ERROR'), '不要向页面暴露原始错误正文')
+  current = mockService({ status: 'ready', view: { namespaces: [{ ns: 'dsh-whale-memory' }] }, error: null }, true)
+  assert.ok(render().includes('动态记忆卡'), '替换服务后下一次 render 读取新的 ready controller')
+  assert.equal(current.calls, 2)
+  current = undefined
+  assert.ok(render().includes('设置服务不可用'))
+  current = mockService({ status: 'ready', view: { namespaces: [{ ns: 'dsh-whale-memory' }] }, error: null }, true)
+  assert.ok(render().includes('动态记忆卡'), '服务暂缺后恢复可正常显示')
+  console.log('OK 设置表单缓存与状态诊断')
+}
