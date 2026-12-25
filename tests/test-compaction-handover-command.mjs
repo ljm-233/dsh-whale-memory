@@ -324,3 +324,45 @@ test('configured directory alias resolves to the actual receipt source without f
   bytes:Buffer.byteLength(canonicalSentinel),status:'read'}])
  assert.equal(handover.readReceipt(session,10),null,'a different compaction must not reuse the alias receipt')
 })
+
+for (const [label,role,content] of [
+  ['whitespace guide','guide',' \t\r\n　'],
+  ['BOM-only guide','guide','\ufeff'],
+  ['blank visible lines','guide','\n'.repeat(8)+'LATER_BODY'],
+  ['whitespace header-only','handover',' \t\n　'],
+ ]) test(label+' does not consume a compaction', async t => {
+  const {workspaceRoot,user,run}=fixture(t)
+  const path='empty.md'
+  const file=join(workspaceRoot,path)
+  writeFileSync(file,content)
+  const ids=grant(id)
+  const handover=createCompactionHandover({enabled:true,sessionIds:()=>ids,workspaceRoot,catalog:[{role,path}]})
+  const command=handover.register({register:def=>def})
+  const events=transaction(3,'first'),session=user(events,{header:{}})
+  const reminder=createCompactionReminder({enabled:()=>true,sessionIds:()=>ids,getSession:()=>session})
+  const missed=await run(command,session)
+  assert.equal(missed.kind,'error',JSON.stringify([role,content]))
+  assert.equal(Object.hasOwn(missed,'sourceEventSeq'),false)
+  assert.equal(handover.readReceipt(session,5)?.files[0].status,'empty')
+  events.push(invocation(6),row(7,'command/done',{commandId:'receipt',...missed}))
+  session.seq=7
+  assert.equal(await reminder(id),5)
+  writeFileSync(file,'CORRECTED_TEXT')
+  const shown=await run(command,session)
+  assert.equal(shown.kind,'success')
+  assert.equal(shown.sourceEventSeq,5)
+  assert.match(shown.text,/CORRECTED_TEXT/)
+  assert.equal(handover.readReceipt(session,5).files[0].status,'read')
+})
+
+test('a nonempty header-only handover retains its documented compatibility',async t=>{
+ const {workspaceRoot,user,run}=fixture(t)
+ writeFileSync(join(workspaceRoot,'header.md'),'OLD_HEADER')
+ const ids=grant(id)
+ const command=createCompactionHandover({enabled:true,sessionIds:()=>ids,workspaceRoot,
+  catalog:[{role:'handover',path:'header.md'}]}).register({register:def=>def})
+ const shown=await run(command,user(transaction(3,'first')))
+ assert.equal(shown.kind,'success')
+ assert.match(shown.text,/不能作为当前进度/)
+ assert.match(shown.text,/OLD_HEADER/)
+})
