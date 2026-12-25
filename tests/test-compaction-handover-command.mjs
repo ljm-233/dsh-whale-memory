@@ -27,7 +27,7 @@ function fixture(t,{section,additionalIds=[]}={}) {
  let allowed=[id,...additionalIds]
  const create=()=>createCompactionHandover({enabled:true,sessionIds:()=>allowed,workspaceRoot,catalog})
  const register=()=>create().register({register:command=>command})
- const user=(events,overrides={})=>({id,seq:events.at(-1)?.seq??0,readEvents:(start,end)=>events.filter(x=>x.seq>start&&x.seq<=end),...overrides})
+ const user=(events,overrides={})=>({id,seq:(events.at(-1)?.seq??-1)+1,readEvents:(start,end)=>events.filter(x=>x.seq>=start&&x.seq<end),...overrides})
  const run=(def,session,extra={})=>def.handler({agent:{session},rawInput:'',attachments:[],...extra})
  return {workspaceRoot,create,register,user,run,restrict:()=>{allowed=[]},restore:()=>{allowed=[id,...additionalIds]}}
 }
@@ -71,7 +71,7 @@ test('zero registered reads do not consume the current compaction',async t=>{
  assert.equal(Object.hasOwn(missed,'sourceEventSeq'),false)
  assert.equal(handover.readReceipt(session,5),null)
  events.push(invocation(6),row(7,'command/done',{commandId:'receipt',...missed}))
- session.seq=7
+ session.seq=8
  assert.equal(await status(id),5)
  writeFileSync(guide,'RESTORED_REGISTERED_GUIDE')
  const shown=await run(command,session)
@@ -204,9 +204,9 @@ test('receipt follows the last verified compaction, never an older read',async t
  const events=transaction(3,'first'), session=user(events,{header:{}})
  const read=receiptReader(handover,session)
  await run(command,session)
- events.push(invocation(6),result(7,5));session.seq=7
+ events.push(invocation(6),result(7,5));session.seq=8
  assert.equal((await read()).compactionSeq,5)
- events.push(...transaction(8,'second'));session.seq=10
+ events.push(...transaction(8,'second'));session.seq=11
  assert.equal(await read(),null)
  await run(command,session)
  assert.equal((await read()).compactionSeq,10)
@@ -345,7 +345,7 @@ for (const [label,role,content] of [
   assert.equal(Object.hasOwn(missed,'sourceEventSeq'),false)
   assert.equal(handover.readReceipt(session,5)?.files[0].status,'empty')
   events.push(invocation(6),row(7,'command/done',{commandId:'receipt',...missed}))
-  session.seq=7
+  session.seq=8
   assert.equal(await reminder(id),5)
   writeFileSync(file,'CORRECTED_TEXT')
   const shown=await run(command,session)
