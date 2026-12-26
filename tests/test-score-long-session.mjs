@@ -18,6 +18,9 @@ assert.equal(scoreCase({ ...base, toolCalls: 0, firstToolMs: null }).confirmed, 
 assert.equal(scoreCase({ ...base, requests: [] }).confirmed, false)
 assert.equal(scoreCase({ ...base, case: 'ownership', gitVerified: false }).confirmed, false)
 assert.equal(scoreCase({ ...base, case: 'ownership', gitVerified: true }).confirmed, true)
+const max = Number.MAX_SAFE_INTEGER
+assert.equal(scoreCase({ ...base, requests: [{ input: max - 1 }, { input: 1 }] }).usage.input, max)
+assert.equal(scoreCase({ ...base, requests: [{ input: max }, { input: 2 }] }).usage.input, null)
 const timeout = {
   ...base, status: 'timeout', toolCalls: 0, firstToolMs: null, readFiles: [],
   loopObserved: true, requests: [{ input: 61, cacheHit: 0 }],

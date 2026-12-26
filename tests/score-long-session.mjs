@@ -93,11 +93,12 @@ export function scoreCase(row) {
     const verified = values.includes(false) ? false : values.includes(null) ? null : true
     answer = { verified, taskConfirmed: confirmed ? verified : false }
   }
-  const usage = Object.fromEntries(usageFields.map(key => [
-    key, row.requests.length && row.requests.every(req => count(req[key]))
+  const usage = Object.fromEntries(usageFields.map(key => {
+    const sum = row.requests.length && row.requests.every(req => count(req[key]))
       ? row.requests.reduce((total, req) => total + req[key], 0)
-      : null,
-  ]))
+      : null
+    return [key, count(sum) ? sum : null]
+  }))
   return { arm, case: row.case, cache, status, confirmed, fileHits, toolCalls, firstToolMs,
     stalledWithoutTool: loopObserved && status !== 'completed' && toolCalls === 0,
     loopObserved, requests: row.requests.length, usage,
