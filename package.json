@@ -3,7 +3,7 @@
   "version": "0.29.0",
   "type": "module",
   "private": false,
-  "description": "Proactive memory for DeepSeek Harness: emotion-aware recall, real BGE vectors, SQLite storage, and periodic associative rumination. Zero JS dependencies.",
+  "description": "Proactive memory for DeepSeek Harness: emotion-aware recall, real BGE vectors, SQLite storage, and periodic associative rumination. No required JS dependencies.",
   "main": "lib/index.mjs",
   "exports": {
     ".": "./lib/index.mjs",
@@ -41,6 +41,12 @@
     "docs/work-file-purpose.md",
     "scripts/work-file-purpose.mjs"
   ],
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": { "optional": true }
+  },
   "scripts": {
     "check": "node tests/test-web-owner.mjs && node --check lib/index.mjs && node --check client.js && node tests/test-selfcheck.mjs && node tests/test-routes.mjs && node tests/test-client.mjs && node tests/test-new-modules.mjs && node tests/test-scenes.mjs && node tests/test-desk.mjs && node tests/test-fts.mjs && node tests/test-recall.mjs && node tests/test-handover.mjs && node tests/test-memory-tidy.mjs && node tests/test-consolidate.mjs && node tests/test-facts.mjs && node tests/test-evidence.mjs && node tests/test-dump-config.mjs && node tests/test-layer-config.mjs && node tests/test-graph-layout.mjs && node tests/test-mood.mjs && node tests/test-speaker.mjs && node tests/test-brain.mjs && node tests/test-axes.mjs && node tests/test-people.mjs",
     "test:dsh": "node tests/test-dsh-host.mjs",
