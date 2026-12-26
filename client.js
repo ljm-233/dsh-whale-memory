@@ -36,11 +36,12 @@ window.__ModuleLoader__.load({
     const PROACTIVE_STATUS_URL = '/dsh-proactive-message/status'
 
     /** 服务缺席时的占位表单，保证 hooks 每轮都按同样顺序调用。 */
+    const NULL_SNAPSHOT = {
+      status: 'unavailable', value: undefined, base: undefined,
+      user: undefined, revision: undefined, writable: false,
+    }
     const NULL_FORM = {
-      getSnapshot: () => ({
-        status: 'unavailable', value: undefined, base: undefined,
-        user: undefined, revision: undefined, writable: false,
-      }),
+      getSnapshot: () => NULL_SNAPSHOT,
       subscribe: () => () => {},
       set: () => Promise.resolve(false),
       unset: () => Promise.resolve(false),
@@ -1700,13 +1701,18 @@ window.__ModuleLoader__.load({
 
       /**
        * 拿某个命名空间的共享表单；服务缺席时返回 null，页面显示提示而不是崩掉。
-       * 拿到就缓存——反复 get 会拿到新的 controller，订阅会一直重来。
+       * 同一设置服务内缓存 controller；宿主更换服务时重新取表单。
        */
       const formCache = new Map()
+      let cachedForms
       const formOf = (ns) => {
-        if (formCache.has(ns)) return formCache.get(ns)
         const forms = ctx.get('configForms')
+        if (forms !== cachedForms) {
+          formCache.clear()
+          cachedForms = forms
+        }
         if (!forms || typeof forms.get !== 'function') return null
+        if (formCache.has(ns)) return formCache.get(ns)
         const form = forms.get(ns)
         if (!form) return null
         formCache.set(ns, form)
@@ -2636,6 +2642,18 @@ window.__ModuleLoader__.load({
         )
         const snaps = { memory: useSnap(memoryForm), proactive: useSnap(proactiveForm) }
         const forms = { memory: memoryForm, proactive: proactiveForm }
+        // Same host mirror as ConfigForms; subscribe only, do not issue another read.
+        let describe = null
+        try {
+          const service = ctx.get('configForms')
+          const face = typeof service?.describe === 'function' ? service.describe() : null
+          if (typeof face?.getSnapshot === 'function' && typeof face?.subscribe === 'function') describe = face
+        } catch { /* older host: forms still work without the mirror face */ }
+        const mirror = React.useSyncExternalStore(
+          (cb) => describe ? describe.subscribe(cb) : () => {},
+          () => describe?.getSnapshot() ?? null,
+          () => describe?.getSnapshot() ?? null,
+        )
 
         const [memoryStatus, setMemoryStatus] = React.useState(null)
         const [proactiveStatus, setProactiveStatus] = React.useState(null)
@@ -2719,10 +2737,21 @@ window.__ModuleLoader__.load({
 
         const available = GROUPS.filter((g) => snaps[g.form].status === 'ready')
         if (available.length === 0) {
-          if (snaps.memory.status === 'loading' || snaps.proactive.status === 'loading') {
-            return h('p', { style: { fontSize: '13px', opacity: 0.6 } }, '读取中…')
-          }
-          return h('p', { style: { fontSize: '13px', opacity: 0.75 } }, '这两个插件条目都没有暴露配置，先确认它们已经在 profile 里启用。')
+          const namespaces = mirror?.view?.namespaces
+          const entry = (ns) => Array.isArray(namespaces) ? (namespaces.some(row => row?.ns === ns) ? 'present' : 'missing') : 'unknown'
+          const state = (status) => ['idle', 'loading', 'ready', 'unavailable'].includes(status) ? status : 'unknown'
+          const loading = snaps.memory.status === 'loading' || snaps.proactive.status === 'loading'
+          const error = mirror?.error === null ? 'false' : typeof mirror?.error === 'string' ? 'true' : 'unknown'
+          const hasEntry = entry(NS) === 'present' || entry(PROACTIVE_NS) === 'present'
+          const message = error === 'true' ? '设置服务读取或刷新失败，无法判断插件是否启用。'
+            : hasEntry ? '宿主返回了相关设置条目，但表单尚未就绪。'
+              : loading ? '读取中…'
+                : '未找到预期的设置表单。请核对活动 profile、插件条目 ID 和配置 schema。'
+          const summary = '设置状态：mirror=' + state(mirror?.status) + ' · error=' + error
+            + ' · ' + NS + '=' + entry(NS) + '/' + state(snaps.memory.status)
+            + ' · ' + PROACTIVE_NS + '=' + entry(PROACTIVE_NS) + '/' + state(snaps.proactive.status)
+          return h('div', { role: 'status', style: { fontSize: '13px', opacity: 0.75 } },
+            h('p', null, message), h('p', null, summary))
         }
 
         // ───────────── 顶部状态条：一眼看「活着没有、对不对」 ─────────────
