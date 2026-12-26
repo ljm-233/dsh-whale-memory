@@ -58,6 +58,7 @@ jobs:
           node-version: '22.19.0'
       - name: Run the portable suite at the minimum Node 22 version
         run: npm run test:portable
+      - run: npm run test:package
 
   settings-and-regression:
     name: Settings UI and full regression
