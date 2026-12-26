@@ -1,7 +1,7 @@
 /** Real DSH headless process, loopback-only mock, disposable profiles and SQLite. */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, renameSync, symlinkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,9 +10,11 @@ import { openMemory } from '../lib/core/schema.mjs'
 import { createBackup } from '../lib/core/backup.mjs'
 import { makeLongSessionFixture } from './make-long-session-fixture.mjs'
 import { scoreRuns } from './score-long-session.mjs'
+import { hasProjectToolEvidence } from './project-tool-evidence.mjs'
 
 const dsh = process.env.WHALE_DSH_BIN
 assert.ok(dsh, 'Set WHALE_DSH_BIN to @deepseek-ai/dsh/lib/bin.js')
+const hostVersion = JSON.parse(readFileSync(join(dirname(dsh),'../package.json'),'utf8')).version
 const repo = dirname(dirname(fileURLToPath(import.meta.url)))
 const { root, workspace: cwd } = makeLongSessionFixture()
 const home = join(root, 'home')
@@ -133,6 +135,21 @@ try {
     await invoke(['--profile',name,'--from-default-profile','headless','--dump-config'])
     const profile=join(dshHome,'profiles',name)
     await run(node,[join(repo,'scripts','install-local.mjs'),'--profile',profile],env)
+    // Exercise one external link and one ordinary copy on hosts with verified peer routing.
+    const checkSchema = project && ['0.3.0-rc.2', '0.4.0-alpha.1'].includes(hostVersion)
+    const schemaMarker = join(root, name + '.schema-ok')
+    if (checkSchema) {
+      const installed = join(profile, 'node_modules', 'dsh-whale-memory')
+      if (name === 'test-off') {
+        const external = join(root, 'linked-whale')
+        renameSync(installed, external)
+        symlinkSync(external, installed, 'junction')
+      }
+      appendFileSync(join(installed, 'lib/index.mjs'),
+        `\nif (!Config.toJSON()) throw new Error('missing Whale settings schema')
+import { writeFileSync as markSchemaReady } from 'node:fs'
+markSchemaReady(${JSON.stringify(schemaMarker)}, 'ok')\n`)
+    }
     writeFileSync(join(profile,'cordis.patch.yml'), [
       '- id: session-log-deepseek', '  config:', '    enabled: false',
       '- id: dsh-whale-memory', '  config:', '    memoryCardEnabled: ' + card,
@@ -153,6 +170,7 @@ try {
     const prompt=project ? 'PROJECT_CHECK_CI '+name : 'FRESH_PROFILE_CI'
     const requestStart=requestLog.length
     const output=await invoke(['--profile',name,'--json','--permission-mode','read-only','--approval-policy','never',prompt])
+    if (checkSchema) assert.equal(readFileSync(schemaMarker, 'utf8'), 'ok')
     const events=output.split('\n').filter((s)=>s.startsWith('{')).map((s)=>JSON.parse(s))
     assert.equal(events.findLast((e)=>e.type==='final')?.text,project ? 'PROJECT_OK' : 'FRESH_OK',name)
     if (name === 'test-friend') ownerSession=events.find((e)=>e.type==='session')?.sessionId
@@ -190,7 +208,7 @@ try {
       const returned = Array.isArray(last?.content) ? last.content.filter(block=>block.type==='tool_result'&&block.tool_use_id===id) : []
       assert.equal(returned.length, 1, name+' one matching continuation result')
       assert.notEqual(returned[0].is_error, true, name)
-      for (const text of [...required, 'tracked.txt', 'UNTRACKED_OK']) assert.ok(JSON.stringify(returned[0].content).includes(text),name)
+      assert.ok(hasProjectToolEvidence(returned[0].content, required, join(cwd,'body','native3')), name+' matching continuation must receive all project evidence including nested Git root')
       console.log('OK '+name+': unique mock tool ID round-trip')
     } else assert.ok(!events.some((e)=>e.type==='tool_call'),name)
     const requests=requestLog.slice(requestStart).filter(hasBash)

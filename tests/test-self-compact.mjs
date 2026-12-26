@@ -24,10 +24,10 @@ function fixture(execution, history = []) {
     bumpStat: name => calls.stats.push(name),
     getCommands: () => ({ execute: async () => execution }),
     getAgents: () => ({ list: () => [{ session: {
-      id: 'session-fixture', seq: 13,
+      id: 'session-fixture', seq: (history.at(-1)?.seq ?? -1) + 1,
       readEvents(start, end) {
         calls.reads++
-        return history.filter(event => event.seq > start && event.seq <= end)
+        return history.filter(event => event.seq >= start && event.seq < end)
       },
     } }] }),
   })
