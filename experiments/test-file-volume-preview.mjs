@@ -385,3 +385,28 @@ test('rejects one-space ambiguous peers in bullet previews without misclassifyin
     verify(Buffer.from(preamble + old + current), options, [['keep', preamble], ['2026-11', old], ['keep', current]])
   }
 })
+
+
+test('rejects bare top-level undated list markers after a dated ledger item', () => {
+  const options = { month: '2026-12', style: 'bullet' }
+  const unavailable = { status: 'unavailable', reason: 'undated-peer-item' }
+  for (const eol of ['\n', '\r\n']) {
+    const old = ['- 2026-11-30 合成旧条目', '', ''].join(eol)
+    const current = '- 2026-12-01 合成新条目'
+    for (const marker of ['-', '+', '*', '1.', '1)', '123456789)']) {
+      for (const suffix of ['', eol + eol + current, eol + '  合成无日期正文' + eol + eol + current]) {
+        assert.deepEqual(previewVolumes(Buffer.from(old + marker + suffix), options), unavailable,
+          JSON.stringify({ marker, eol, suffix }))
+      }
+    }
+    for (const lines of [
+      ['  -', '    合成嵌套正文'], ['  1.', '    合成嵌套正文'],
+      ['~~~markdown', '-', '1)', '~~~'], ['> -', '> 合成引用正文'], ['    -', '    合成代码正文'],
+    ]) {
+      const prior = old + [...lines, '', ''].join(eol)
+      verify(Buffer.from(prior + current), options, [['2026-11', prior], ['keep', current]])
+    }
+    const preamble = '+' + eol + '  合成前言' + eol + eol
+    verify(Buffer.from(preamble + old + current), options, [['keep', preamble], ['2026-11', old], ['keep', current]])
+  }
+})
