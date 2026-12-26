@@ -115,3 +115,65 @@ test('a body that exceeds its budget releases the same-space writer queue and pr
   assert.deepEqual(rows.map(x=>x.u),['earlier body','later body'])
   assert.deepEqual(rows.map(x=>x.bytes),[null,8])
 })
+
+test('invalid vectors never poison a retry with the same text', async t => {
+  let result
+  t.mock.method(globalThis, 'fetch', async () => ({ ok:true, json:async () => result }))
+  for (const [i, bad] of [[], ['1'], [null], [NaN], [Infinity], [1e40], '12', {length:1,0:1}].entries()) {
+    const key = ['invalid shape ' + i]
+    result = { vectors:[bad] }
+    assert.equal(await embedTexts(key), null)
+    result = { vectors:[[0,.5,-1]], dims:3 }
+    assert.deepEqual(await embedTexts(key), [new Float32Array([0,.5,-1])])
+  }
+})
+
+test('dimension mismatch rejects the entire call, including across chunks', async t => {
+  let result
+  t.mock.method(globalThis, 'fetch', async () => ({ ok:true, json:async () => result.shift() }))
+  result = [{vectors:[[1,0]],dims:3}, {vectors:[[1],[1,0]]},
+    {vectors:Array(8).fill([1,0])}, {vectors:[[1]]}]
+  for (const n of [1,2,9]) assert.equal(await embedTexts(Array(n).fill('dimension mismatch')), null)
+  assert.equal(result.length, 0)
+})
+
+test('bad embeddings keep evidence, allow lexical recall and leave existing vectors intact', async t => {
+  const { openMemory } = await import('../lib/core/schema.mjs')
+  const { createWriter } = await import('../lib/writer.mjs')
+  const { tidyMemory } = await import('../lib/tidy.mjs')
+  const { createCardSources } = await import('../lib/domain/recall-assoc.mjs')
+  const { createScorer } = await import('../lib/domain/recall-score.mjs')
+  const memoryDir = mkdtempSync(join(tmpdir(),'whale-vector-'))
+  const space = () => 'default'
+  const db = openMemory({memoryDir,dbPath:join(memoryDir,'memory.db'),config:{},space})
+  t.after(() => { db.close(); rmSync(memoryDir,{recursive:true,force:true}) })
+  let vector = [1,0]
+  t.mock.method(globalThis,'fetch',async () => ({ok:true,json:async()=>({vectors:[vector]})}))
+  const writer = createWriter({db,space})
+  const write = async u => {
+    writer.setUser(u,'','turn')
+    writer.setAssistant('合成回复','turn')
+    await writer.flush('turn')
+  }
+  await write('蓝色风筝约定在北岸放飞')
+  const stored = () => db.prepare('SELECT vec FROM entries ORDER BY id LIMIT 1').get().vec
+  const original = stored()
+  assert.equal(original.length,8)
+  db.exec('UPDATE entries SET hot=0')
+  vector = [1e40,0]
+  const cards = createCardSources({db,memoryDir,space,recentPairs:()=>3,scorer:createScorer({})})
+  assert.ok(await cards.associate('fixture','蓝色风筝约定在北岸放飞了吗'))
+  await write('合成消息')
+  const row = () => db.prepare('SELECT u,a,length(vec) AS bytes FROM entries ORDER BY id DESC LIMIT 1').get()
+  const evidence = () => db.prepare('SELECT source,source_kind FROM entry_evidence ORDER BY rowid DESC LIMIT 2').all()
+  assert.deepEqual(Object.values(row()),['合成消息','合成回复',null])
+  const before = evidence()
+  assert.deepEqual(before.map(Object.values),[['合成回复','assistant'],['合成消息','user']])
+  assert.equal((await tidyMemory(db,{embedTexts})).failed,1)
+  assert.equal(row().bytes,null)
+  vector = [0,.5]
+  assert.equal((await tidyMemory(db,{embedTexts})).filled,1)
+  assert.deepEqual(Object.values(row()),['合成消息','合成回复',8])
+  assert.deepEqual(evidence(),before)
+  assert.deepEqual(stored(),original)
+})
