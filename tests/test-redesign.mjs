@@ -722,3 +722,25 @@ test('archive evidence ids refer to local rows rather than portable identity or 
   assert.equal(a.result.text,'独立合成甲')
   assert.equal(b.result.text,'独立合成乙')
 })
+
+test('memory_find matches literal case and punctuation before pagination', async t => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const { registerArchiveTools } = await import('../lib/surface/tools-archive.mjs')
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec('CREATE TABLE entries(id INTEGER PRIMARY KEY,u TEXT,a TEXT,t INTEGER,space TEXT)')
+  const put = db.prepare('INSERT INTO entries VALUES(?,?,?,?,?)')
+  put.run(1, '', '灯塔 Alpha 10% a_b', 1, 'A')
+  put.run(2, '灯塔 alpha 100 axb', '', 2, 'A')
+  put.run(3, '灯塔 Alpha 10% a_b', '', 3, 'B')
+  const tools = new Map()
+  registerArchiveTools({ inject: (_, mount) => mount({ tools: { register: spec => tools.set(spec.name, spec) } }) },
+    { db, defineTool: spec => spec, spaceOf: () => 'A' })
+  const find = args => tools.get('memory_find').execute(args).items
+  for (const query of ['Alpha', '10%', 'a_b']) {
+    const hits = find({ query, limit: 1 })
+    assert.deepEqual(hits.map(x => x.id), [1])
+    assert.ok(hits[0].excerpt.includes(query))
+  }
+  assert.deepEqual(find({ query: '灯塔' }).map(x => x.id), [2, 1])
+})
