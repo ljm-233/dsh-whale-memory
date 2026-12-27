@@ -22,7 +22,7 @@ const { DatabaseSync } = require('node:sqlite')
 
 const { scoreEntry, resolveScene } = await import('../lib/axes.mjs')
 const { simOf } = await import('../lib/language.mjs')
-const { blobToVec, embedTexts } = await import('../lib/vector.mjs')
+const { recallBlobToVec, embedTexts } = await import('../lib/vector.mjs')
 const { cardLine } = await import('../lib/format.mjs')
 const { coldPoolOf } = await import('../lib/domain/recall.mjs')
 const {
@@ -76,7 +76,7 @@ const hotIds = new Set(db.prepare('SELECT id FROM entries WHERE hot=1 AND space=
 const rowById = (id) => db.prepare(`SELECT ${cols} FROM entries WHERE id=?`).get(id)
 const scoreOf = (row, ctx) => {
   const emo = emoOf(row.emo)
-  const entry = { ...row, emo, vec: blobToVec(row.vec) }
+  const entry = { ...row, emo, vec: recallBlobToVec(row.vec) }
   const sim = simOf(entry, ctx)
   const got = scoreEntry(
     { t: row.t, w: row.w, emo, hits: row.hits, tier: row.tier, imp: row.imp },
