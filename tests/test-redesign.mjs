@@ -744,3 +744,48 @@ test('memory_find matches literal case and punctuation before pagination', async
   }
   assert.deepEqual(find({ query: '灯塔' }).map(x => x.id), [2, 1])
 })
+
+test('archive tools preserve literal NUL text, pagination and Unicode boundaries', async t => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const { registerArchiveTools } = await import('../lib/surface/tools-archive.mjs')
+  for (const encoding of ['UTF-8', 'UTF-16le', 'UTF-16be']) {
+    const db = new DatabaseSync(':memory:')
+    t.after(() => db.close())
+    db.exec("PRAGMA encoding = '" + encoding + "'; CREATE TABLE entries(id INTEGER PRIMARY KEY,u TEXT,a TEXT,t INTEGER,space TEXT)")
+    const user = '\uFEFF甲\0乙共同\uFFFD', mine = '丙\0丁共同'
+    const put = db.prepare('INSERT INTO entries VALUES(?,?,?,?,?)')
+    put.run(1, user, mine, 1, 'A')
+    put.run(2, user + '隔离标记', mine, 2, 'B')
+    db.exec('PRAGMA query_only = ON')
+
+    const tools = new Map()
+    registerArchiveTools({ inject: (_, mount) => mount({ tools: { register: spec => tools.set(spec.name, spec) } }) },
+      { db, defineTool: spec => spec, spaceOf: () => 'A' })
+    const find = query => tools.get('memory_find').execute({ query })
+    const read = args => tools.get('memory_read').execute(args)
+
+    for (const [query, who, excerpt] of [[' 乙 ', '他', user], ['丁', '我', mine], ['\0', '双方', '甲\0乙共同\uFFFD\n' + mine], ['\uFFFD', '他', user]]) {
+      assert.deepEqual(find(query).items.map(x => [x.id, x.who, x.excerpt, x.chars]), [[1, who, excerpt, user.length + mine.length]])
+    }
+    assert.deepEqual(find(' \t ').items.map(x => x.id), [1])
+    for (const query of ['\uD800', '\uDC00']) {
+      const result = find(query)
+      assert.equal(result.count, 0)
+      assert.match(tools.get('memory_find').output.render({}, result)[0].text, /Unicode/)
+    }
+    assert.equal(find('隔离标记').count, 0)
+    assert.equal(read({ id: 2 }).missing, true)
+
+    const full = user + '\n\n—— 我说的 ——\n\n' + mine
+    let text = '', offset = 0
+    while (offset !== null) {
+      const page = read({ id: 1, offset, limit: 3 })
+      assert.equal(page.total, full.length)
+      assert.equal(page.offset, offset)
+      assert.ok(page.nextOffset === null || page.nextOffset > offset)
+      text += page.text
+      offset = page.nextOffset
+    }
+    assert.equal(text, full)
+  }
+})
